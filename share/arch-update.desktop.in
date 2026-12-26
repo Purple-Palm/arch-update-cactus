@@ -2,7 +2,7 @@
 Name=Arch-Update
 Comment=Обновить систему: окно с новостями и выбором автоответов
 Comment[ru]=Обновить систему: окно с новостями и выбором автоответов
-Icon=arch-update-blue
+Icon=archupdate
 Type=Application
 Terminal=false
 Exec="@LAUNCHER@"

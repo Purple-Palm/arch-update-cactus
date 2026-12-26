@@ -1,11 +1,11 @@
-# Every push and pull request is tested in a clean Arch Linux container. When a push to main
-# passes, the tag "stable" — what every installed machine pulls — moves to it, so an untested
-# or broken version never reaches the machines.
+# Every push to main or dev and every pull request is tested in a clean Arch Linux container. When
+# a push to main passes, the tag "stable" — what every installed machine pulls — moves to it, so an
+# untested or broken version never reaches the machines.
 name: test
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
@@ -19,7 +19,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install dependencies
-        run: pacman -Syu --noconfirm --needed git python python-pexpect python-pyte shellcheck nodejs
+        run: pacman -Syu --noconfirm --needed git python python-pexpect python-pyqt6 python-pyte shellcheck nodejs
       - uses: actions/checkout@v7
       - name: Lint shell scripts
         run: shellcheck install.sh bin/arch-update-launcher bin/arch-update-cactus-sync lib/demo-update
@@ -33,7 +33,7 @@ jobs:
         run: |
           useradd -m tester
           chown -R tester: .
-          su tester -c 'python3 tests/test_engine.py && python3 tests/test_fixes.py && python3 tests/test_report.py && python3 tests/test_sync.py && python3 tests/run.py'
+          su tester -c 'python3 tests/test_engine.py && python3 tests/test_fixes.py && python3 tests/test_report.py && python3 tests/test_sync.py && python3 tests/test_tray.py && python3 tests/run.py'
 
   promote:
     needs: test

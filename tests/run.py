@@ -173,7 +173,8 @@ class Run:
         self.stream = pyte.ByteStream(self.screen)
         self.lock = threading.Lock()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "ARCH_UPDATE"))}
-        env.update(HOME=self.home, TERM="xterm-256color", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+        env.update(HOME=self.home, TERM="xterm-256color", LANG="C.UTF-8", LC_ALL="C.UTF-8",
+                   XDG_RUNTIME_DIR=self.home)       # what an update tells the icon in the tray stays here
         # No run reaches the real server for the update reports, whatever lib/report.py has as ENDPOINT.
         env["ARCH_UPDATE_REPORT_URL"] = self.seed_reports() if reports_on else ""
         stubs = {}

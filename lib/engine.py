@@ -1,4 +1,4 @@
-"""Engine shared by arch-update-auto (plain terminal) and arch-update-ui (full-screen UI).
+"""Engine shared by arch-update-auto (plain terminal) and arch-update-ui (the animated UI).
 
 Runs the real arch-update in a pty and answers its routine questions (RULES).
 Risky or unknown questions are handed to the user through the active View.
@@ -31,6 +31,8 @@ import time
 import traceback
 
 import pexpect
+
+import live
 
 ENTER, YES, NO = "\r", "y\r", "n\r"
 HANDOVER, NEWS = "handover", "news"
@@ -265,11 +267,11 @@ RUN_MODE = "auto"  # how the current run was started: "auto" or "manual"
 def notify(title, body, urgent=False):
     if os.environ.get("ARCH_UPDATE_AUTO_NOTIFY", "1") == "0":
         return
-    args = ["notify-send", "-a", "Arch-Update", "-i", "arch-update-blue", title, body]
+    args = ["notify-send", "-a", "Arch-Update", "-i", "archupdate", title, body]
     if urgent:
         args[1:1] = ["-u", "critical"]
     try:
-        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
@@ -1869,6 +1871,7 @@ class Responder:
         LOG.event("ФОН", f"окно закрыто в режиме «{self.mode}» — отвечаю сам"
                          + (", только безопасные ответы" if self.safe_only else ""))
         self.mode, self.user_typed, self.typed, self.reading_news = "auto", False, b"", False
+        live.LIVE.tell(state="running")
 
     def answer(self, label, action, note):
         if note:
@@ -1900,6 +1903,7 @@ class Responder:
         self.handover_why = why
         self.secret = bool(re.search(r"(?i)pass(?:word|phrase)|пароль|\bPIN\b", self.handover_line))
         LOG.event("ТЕБЕ", f"{why}: «{self.handover_line}»")
+        live.LIVE.tell(state="question")
         VIEW.handover(why, self.handover_line)
         notify("Arch-Update ждёт твоего ответа", f"{why}\n{self.handover_line}", urgent=True)
 
@@ -1911,6 +1915,7 @@ class Responder:
             self.forced = True
             if self.mode != "manual":
                 self.mode = "manual"
+                live.LIVE.tell(state="running", mode="manual")
                 LOG.event("РУЧНОЙ", "Ctrl+] — ручной режим до конца обновления")
                 say("\n[автоответчик] ручной режим до конца обновления.\n", C_YEL)
         if b"\x03" in data and not self.forced and pacman_busy():
@@ -1929,6 +1934,7 @@ class Responder:
                 LOG.event("ТЫ", f"ответил: «{shown}»")
                 self.mode = "auto"
                 self.tail = ""
+                live.LIVE.tell(state="running")
                 VIEW.handover_done()
                 if self.reading_news and not self.typed.strip():
                     self.reading_news = False
@@ -3094,7 +3100,7 @@ def pump(child, responder, auto):
     while True:
         fds = [child.child_fd] + ([0] if stdin_open and TERM_OK else [])
         try:
-            ready, _, _ = select.select(fds, [], [], 1 / 30 if VIEW.animated else 0.1)
+            ready, _, _ = select.select(fds, [], [], 1 / 30 if VIEW.animated and not live.pace() else 0.1)
         except InterruptedError:
             continue
         if child.child_fd in ready:
@@ -3175,6 +3181,7 @@ def pump(child, responder, auto):
                 responder.answer("программа, похоже, ждёт ввода", HANDOVER, None)
 
 
+@live.shown
 def run_update(view, manual=False, stop_on_news=True, cmd=None, summary=True, dims=None, on_spawn=None,
                demo=False):
     """Run arch-update with the given view. Caller sets up the terminal (raw mode etc.).

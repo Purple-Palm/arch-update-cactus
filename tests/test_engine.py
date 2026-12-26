@@ -31,6 +31,8 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 import engine  # noqa: E402
 import fixes  # noqa: E402
 
+engine.live.FILE = os.path.join(os.environ["HOME"], "arch-update-live.json")    # not the one the tray's icon reads
+
 KVER = "7.2.11-arch1-1"
 
 

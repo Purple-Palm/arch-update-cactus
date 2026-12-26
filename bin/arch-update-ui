@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""arch-update-ui: full-screen, animated front-end for arch-update  (by Cactus)
+"""arch-update-ui: animated front-end for arch-update, in a terminal or the app's own window  (by Cactus)
 
 Splash with the gradient ARCH UPDATE title, update check + Arch news, an
 arrow-key menu, an in-app news reader, settings (the update reports, off until
@@ -70,7 +70,8 @@ FPS = int(os.environ.get("ARCH_UPDATE_UI_FPS") or 30)
 
 class Pace:
     """Frame pacing: FPS while frames are cheap, half of it once they cost more than 8 ms
-    (a slow laptop CPU), so the UI never competes with the update for the processor."""
+    (a slow laptop CPU), so the UI never competes with the update for the processor; a few a second while
+    nobody looks at the app's own window (live.pace)."""
     def __init__(self):
         self.cost = 0.0
 
@@ -79,7 +80,7 @@ class Pace:
 
     @property
     def interval(self):
-        return 1 / (FPS if self.cost < 0.008 else max(1, FPS // 2))
+        return engine.live.pace() or 1 / (FPS if self.cost < 0.008 else max(1, FPS // 2))
 
 
 PACE = Pace()
@@ -491,9 +492,12 @@ def save_ui_state(**kw):
         pass
 
 
-def konsole_pid():
-    """PID of the Konsole window the launcher opened for us (an ancestor konsole started with the
-    ArchUpdate profile). Started by hand from another Konsole, we never move that window."""
+def window_pid():
+    """PID of the window opened for us: the app's own one (lib/tray.py), or the Konsole the launcher started (an
+    ancestor konsole with the ArchUpdate profile). Started by hand from another Konsole, we never move that window."""
+    own = re.search(r"-(\d+)$", engine.live.WINDOW or "")
+    if own:
+        return int(own[1])
     pid = os.getpid()
     for _ in range(8):
         try:
@@ -539,7 +543,7 @@ def kwin_move_window(pid, target=None, step=0):
 const ws = workspace.screens.slice().sort((a, b) => a.geometry.x - b.geometry.x || a.geometry.y - b.geometry.y);
 const target = %s, step = %d;
 for (const w of workspace.windowList()) {
-    if (w.pid !== %d) continue;
+    if (w.pid !== %d || !w.normalWindow) continue;
     let t = null;
     if (target) t = ws.find(s => s.name === target);
     else {
@@ -965,7 +969,7 @@ class App:
         self.confirm = None
         self.resized = False
         self.quit = False
-        self.kpid = konsole_pid() if live else None
+        self.wpid = window_pid() if live else None
         self.monitors = 0
         self.moving = False
         self.toast_text, self.toast_t, self.toast_secs = "", 0.0, 2.2
@@ -992,7 +996,7 @@ class App:
         bat = engine.battery() if live else None
         self.low_battery = bat[0] if bat and bat[1] and bat[0] < 30 else None
         self.version = updater_version() if live else None
-        if self.kpid and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", ""):
+        if self.wpid and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", ""):
             threading.Thread(target=self._find_monitors, daemon=True).start()
         if live:
             threading.Thread(target=self._load_updates, daemon=True).start()
@@ -1020,13 +1024,14 @@ class App:
 
     def _restore_monitor(self):
         """Open on the primary (central) monitor. Konsole's window may not exist yet when we start,
-        so the move is repeated a few times (it does nothing once the window is already there)."""
+        so the move is repeated a few times (it does nothing once the window is already there); the app's
+        own window has been drawn by then."""
         target = primary_output()
         if not target:
             return
-        for delay in (0.15, 0.5, 1.0, 2.0):
+        for delay in (0.15, 0.5, 1.0, 2.0) if engine.live.WINDOW is None else (0.0,):
             time.sleep(delay)
-            kwin_move_window(self.kpid, target=target)
+            kwin_move_window(self.wpid, target=target)
 
     def move_screen(self, direction):
         """← / →: our window to the neighbouring monitor; remembered for next time."""
@@ -1037,7 +1042,7 @@ class App:
         def work():
             try:
                 before = active_output()
-                kwin_move_window(self.kpid, step=-1 if direction == "left" else 1)
+                kwin_move_window(self.wpid, step=-1 if direction == "left" else 1)
                 time.sleep(0.5)
                 after = active_output()
                 if after and after != before:
@@ -2298,6 +2303,7 @@ class LiveView(engine.TerminalView):
         self.save_best()
 
     def tick(self):
+        engine.live.LIVE.progress(self.prog.overall)        # for the icon in the tray, with the window closed too
         if self.raw or not engine.TERM_OK:
             return
         now = time.time()
@@ -3067,8 +3073,8 @@ def fix_problems(app, res, plan):
 
 
 def report_ui(app):
-    """The screen and the monitors, for a report of this machine (counted only for Konsole on KDE: elsewhere
-    unknown, not 0)."""
+    """The screen and the monitors, for a report of this machine (counted only on KDE, in a window that can be moved
+    there: elsewhere unknown, not 0)."""
     w, h = term_size()
     return {"screen": f"{w}x{h}", "monitors": app.monitors or None}
 
@@ -4746,7 +4752,7 @@ def main():
         app.child = None
         tty.setraw(0)
         app.s.enter()
-        app.resized = True                        # the terminal may still be going full screen
+        app.resized = True                        # the terminal's window may still be on its way to its size
         action = app.loop()
         app.send_waiting(leaving=True)            # what an earlier run could not send, if still on
         if action == "auto":

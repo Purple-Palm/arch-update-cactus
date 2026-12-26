@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Arch-Update
+Comment=Значок в трее: сколько обновлений ждёт и как идёт обновление
+Comment[ru]=Значок в трее: сколько обновлений ждёт и как идёт обновление
+Icon=archupdate
+Type=Application
+Exec="@LAUNCHER@" --tray
+NoDisplay=true

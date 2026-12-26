@@ -18,6 +18,10 @@
 # Everything lives in one git checkout, ~/.local/share/arch-update-cactus, of the tag "stable"
 # (CI moves it to each tested commit of main); ~/.local/bin entries are symlinks into it, so a
 # self-update replaces the whole thing at once.
+#
+# To try on one machine what the others get later: the branch "dev" instead, which its self-updates then follow
+# (the same without ARCH_UPDATE_CHANNEL=dev brings "stable" back)
+#   curl -fsSL https://raw.githubusercontent.com/Purple-Palm/arch-update-cactus/dev/install.sh | ARCH_UPDATE_CHANNEL=dev bash
 set -euo pipefail
 
 REPO=Purple-Palm/arch-update-cactus
@@ -27,7 +31,12 @@ DEST_REAL=$(realpath -m "$DEST")              # compared with this script's real
 BIN=$HOME/.local/bin
 APPS=$HOME/.local/share/applications
 UNITS=$HOME/.config/systemd/user
+ICONS=$HOME/.local/share/icons/hicolor/scalable/apps
+AUTOSTART=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/arch-update-tray.desktop      # arch-update's name for it
+AUTOSTART_UNIT='app-arch\x2dupdate\x2dtray@autostart.service'                      # and what systemd makes of it
+APP=org.cactus.ArchUpdate                     # the running icon, on the user's D-Bus (lib/tray.py)
 STATE=$HOME/.local/state/arch-update-auto
+CHANNEL=$STATE/channel                        # "dev" on a machine that follows that branch, else not there
 BACKUP=$STATE/backup-$(date +%F_%H-%M-%S)
 PROGRAMS=(arch-update-launcher arch-update-ui arch-update-auto arch-update-cactus-sync)
 USER=${USER:-$(id -un)}                      # not every session sets it (docker exec, some su and cron)
@@ -291,6 +300,19 @@ bootstrap() {
 	[[ $EUID -ne 0 ]] || die "запусти от своего пользователя, не от root (sudo спросится сам, когда понадобится)"
 	command -v pacman >/dev/null || die "это не Arch Linux: нет pacman"
 	[[ ! -L $DEST ]] || die "$DEST — ссылка (на копию для разработки?), её не трогаю"
+	case ${ARCH_UPDATE_CHANNEL:-stable} in
+	stable)
+		# back from dev, which may have set up here what stable does not know yet: that goes first
+		[[ ! -f $CHANNEL ]] || bash "$DEST/install.sh" --uninstall >/dev/null 2>&1 || true
+		rm -f "$CHANNEL"
+		;;
+	dev)
+		TAG=dev
+		mkdir -p "$STATE"
+		echo dev >"$CHANNEL"
+		;;
+	*) die "ARCH_UPDATE_CHANNEL=$ARCH_UPDATE_CHANNEL: есть только stable и dev" ;;
+	esac
 	if ! command -v git >/dev/null; then
 		step "ставлю git: через него апдейтер скачивается и обновляется"
 		need_sudo
@@ -366,6 +388,64 @@ aur_helper() {
 	return 1
 }
 
+# The app's own window and icon (lib/tray.py) need PyQt6 and python's module for it. Without them the window is a
+# terminal's and the icon arch-update's own applet: a self-update installs no packages, so it is asked every time.
+own_window() {
+	python3 -c 'import PyQt6.QtWidgets, PyQt6.QtDBus' 2>/dev/null
+}
+
+# our_autostart [always]: the icon that comes after login is ours, under the name of arch-update's own entry, so
+# that only one of the two comes. Without "always" there has to be an entry already: whoever has none wants no icon,
+# and one switched off in the desktop's settings stays as it is. Returns 0 when the entry changed.
+our_autostart() {
+	[[ -f $AUTOSTART || ${1-} == always ]] || return 1
+	! grep -qsiE '^(Hidden=true|X-GNOME-Autostart-enabled=false)' "$AUTOSTART" || return 1
+	sed "s|@LAUNCHER@|$BIN/arch-update-launcher|" "$ROOT/share/arch-update-tray.desktop.in" | put "$AUTOSTART"
+}
+
+# Our icon runs, it shows in a tray, arch-update's own applet runs.
+our_icon_up() { busctl --user status "$APP" >/dev/null 2>&1; }
+our_icon_shown() { [[ $(busctl --user call "$APP" /icon "$APP" shown 2>/dev/null) == "b true" ]]; }
+applet_up() { pgrep -xu "$USER" arch-update-tra >/dev/null; }
+
+# outlive <command…>: in the background, in the user's own environment, never with our terminal (the installer's
+# window would wait for it) nor in the service of the hourly self-update (it ends with all that it started).
+outlive() {
+	if [[ $(</proc/self/cgroup) == *arch-update-cactus-sync.service* ]]; then
+		systemd-run --user --quiet --collect "$@" >/dev/null 2>&1 </dev/null || true
+	else
+		user_env setsid -f "$@" >/dev/null 2>&1 </dev/null || true
+	fi
+}
+
+# Start the icon this machine can have, in the place of one that runs already.
+start_icon() {
+	if systemctl --user --quiet is-active "$AUTOSTART_UNIT" 2>/dev/null; then
+		systemctl --user daemon-reload || true              # the entry may have changed since login
+		systemctl --user restart "$AUTOSTART_UNIT" || true
+		return 0
+	fi
+	if applet_up; then
+		pkill -xu "$USER" arch-update-tra || true
+		sleep 1
+	fi
+	if own_window; then
+		outlive "$BIN/arch-update-launcher" --tray
+	else
+		outlive arch-update --tray
+	fi
+}
+
+# After a self-update: the icon that runs takes the new version (once its window is closed). On a machine that still
+# has arch-update's own one, ours takes its place.
+renew_icon() {
+	if our_icon_up; then
+		busctl --user --quiet call "$APP" /icon "$APP" renew 2>/dev/null || true
+	elif own_window && our_autostart && applet_up; then
+		start_icon
+	fi
+}
+
 install_files() {
 	local p changed=0
 	for p in "${PROGRAMS[@]}"; do
@@ -380,6 +460,13 @@ install_files() {
 	[[ -e $APPS/arch-update.desktop ]] || MENU_NEW=1
 	sed "s|@LAUNCHER@|$BIN/arch-update-launcher|" "$ROOT/share/arch-update.desktop.in" |
 		put "$APPS/arch-update.desktop" && changed=1
+	# The icons: the app's, and the two of arch-update that its notifications and its own applet show, in our style.
+	put "$ICONS/archupdate.svg" <"$ROOT/share/icons/archupdate.svg" && changed=1
+	put "$ICONS/arch-update-blue.svg" <"$ROOT/share/icons/arch-update-blue.svg" && changed=1
+	for p in '' -cb; do
+		put "$ICONS/arch-update_updates-available-blue$p.svg" \
+			<"$ROOT/share/icons/arch-update_updates-available-blue.svg" && changed=1
+	done
 	# Konsole profile (copies: Konsole rewrites profiles it is asked to edit).
 	put "$HOME/.local/share/konsole/ArchUpdate.profile" <"$ROOT/share/konsole/ArchUpdate.profile" || true
 	put "$HOME/.local/share/konsole/ArchUpdate.colorscheme" <"$ROOT/share/konsole/ArchUpdate.colorscheme" || true
@@ -404,12 +491,15 @@ self_check() {
 	for f in install.sh bin/arch-update-launcher bin/arch-update-cactus-sync lib/demo-update; do
 		bash -n "$ROOT/$f" || return 1
 	done
-	python3 -m py_compile "$ROOT/bin/arch-update-ui" "$ROOT/bin/arch-update-auto" "$ROOT/lib/engine.py" \
-		"$ROOT/lib/games.py" "$ROOT/lib/report.py" "$ROOT"/lib/fixes/*.py || return 1
+	python3 -m py_compile "$ROOT/bin/arch-update-ui" "$ROOT/bin/arch-update-auto" "$ROOT"/lib/*.py \
+		"$ROOT"/lib/fixes/*.py || return 1
 	# the fixes' root shell (lib/fixes) is bash inside Python: it has to parse too
 	python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import fixes; print(fixes.runner())' "$ROOT/lib" \
 		| bash -n || return 1
 	python3 "$ROOT/bin/arch-update-ui" --self-test || return 1
+	if own_window; then
+		python3 "$ROOT/lib/tray.py" --self-test || return 1
+	fi
 }
 
 # The AUR does not always answer at once (a connection reset, its protection against floods, a slow day): what
@@ -484,7 +574,7 @@ makepkg_aur_mirror() {
 }
 
 install_packages() {
-	local want=(git python python-pexpect pacman-contrib libnotify ttf-hack) missing=() p cp
+	local want=(git python python-pexpect python-pyqt6 qt6-svg pacman-contrib libnotify ttf-hack) missing=() p cp
 	event stage packages
 	for p in "${want[@]}"; do
 		pacman -Q "$p" >/dev/null 2>&1 || missing+=("$p")
@@ -577,33 +667,29 @@ setup_arch_update() {
 		warn "в ${conf/#"$HOME"/\~} включён NoVersion: без версий апдейтер не увидит список обновлений." \
 			"Закомментируй его"
 	fi
-	local autostart=$config/autostart/arch-update-tray.desktop
-	# --enable starts the applet too, keeping what it was given: never our terminal (the window's would stay open)
-	[[ -f $autostart ]] || user_env arch-update --tray --enable >/dev/null 2>&1 </dev/null || true
-	systemctl --user enable --now --quiet arch-update.timer 2>/dev/null || true
-	# The tray picks the menu entry's file once, when it starts: one that started before our
-	# entry existed keeps opening the plain arch-update until it is restarted.
-	local unit='app-arch\x2dupdate\x2dtray@autostart.service'
-	if pgrep -xu "$USER" arch-update-tra >/dev/null; then
-		if ((MENU_NEW)); then
-			if systemctl --user --quiet is-active "$unit" 2>/dev/null; then
-				systemctl --user restart "$unit"
-			else
-				pkill -xu "$USER" arch-update-tra || true
-				sleep 1
-				user_env setsid -f arch-update --tray >/dev/null 2>&1 </dev/null || true
-			fi
-		fi
-	else
-		user_env setsid -f arch-update --tray >/dev/null 2>&1 </dev/null || true
+	local own=0 start='arch-update --tray' enable='arch-update --tray --enable'
+	if own_window; then
+		own=1 start="${BIN/#"$HOME"/\~}/arch-update-launcher --tray" enable=$AGAIN
+		our_autostart always || true
+	elif [[ ! -f $AUTOSTART ]]; then
+		# --enable starts the applet too, keeping what it was given: never our terminal (the window's would stay open)
+		user_env arch-update --tray --enable >/dev/null 2>&1 </dev/null || true
 	fi
-	# Claim only what is so. The icon is there when the applet runs in a graphical session (one just
-	# started gets two seconds to come up); from ssh or a console it has no screen to show on here,
-	# and its autostart entry brings it at the next login.
+	systemctl --user enable --now --quiet arch-update.timer 2>/dev/null || true
+	# arch-update's applet picks the menu entry's file once, when it starts: one that started before our
+	# entry existed keeps opening the plain arch-update until it is restarted.
+	if ((own)) && our_icon_up; then
+		renew_icon
+	elif ((own || MENU_NEW)) || ! applet_up; then
+		start_icon
+	fi
+	# Claim only what is so. The icon is there when it shows in a tray (ours), when the applet runs in a graphical
+	# session (arch-update's); one just started gets a few seconds to come up. From ssh or a console it has no screen
+	# to show on here, and its autostart entry brings it at the next login.
 	local screen=${WAYLAND_DISPLAY-}${DISPLAY-} up=0 i
 	if [[ -n $screen ]]; then
-		for ((i = 0; i < 10; i++)); do
-			if pgrep -xu "$USER" arch-update-tra >/dev/null; then
+		for ((i = 0; i < (own ? 25 : 10); i++)); do
+			if ((own)) && our_icon_shown || applet_up; then
 				up=1
 				break
 			fi
@@ -612,15 +698,15 @@ setup_arch_update() {
 	fi
 	if ((up)); then
 		ok "arch-update" "настроен, значок в трее"
-	elif [[ -f $autostart && -z $screen ]]; then
+	elif [[ -f $AUTOSTART && -z $screen ]]; then
 		ok "arch-update" "настроен, значок появится при входе"
 	else
 		ok "arch-update" "настроен"
 	fi
-	if [[ ! -f $autostart ]]; then
-		warn "автозапуск значка в трее не включился:" "  arch-update --tray --enable"
+	if [[ ! -f $AUTOSTART ]]; then
+		warn "автозапуск значка в трее не включился:" "  $enable"
 	elif ((!up)) && [[ -n $screen ]]; then
-		warn "значок в трее не запустился:" "  arch-update --tray"
+		warn "значок в трее не запустился:" "  $start"
 	fi
 }
 
@@ -660,8 +746,12 @@ ask_reports() {
 }
 
 summary() {
-	local term de=${XDG_CURRENT_DESKTOP:-?} shown timer=0 reports version i
-	term=$("$ROOT/bin/arch-update-launcher" --terminal 2>/dev/null || echo "не найден")
+	local term de=${XDG_CURRENT_DESKTOP:-?} shown timer=0 reports version i tray='sleep 3 && arch-update --tray'
+	if own_window; then
+		term='окно: своё' tray="${BIN/#"$HOME"/\~}/arch-update-launcher --tray"
+	else
+		term="терминал: $("$ROOT/bin/arch-update-launcher" --terminal 2>/dev/null || echo "не найден")"
+	fi
 	reports=$(python3 "$ROOT/lib/report.py" --status 2>/dev/null) || reports=выключены
 	systemctl --user is-enabled --quiet arch-update-cactus-sync.timer 2>/dev/null && timer=1
 	version=$(git -C "$ROOT" log -1 --format='%h от %cd' --date=format:%d.%m.%Y)
@@ -680,7 +770,7 @@ summary() {
 		fi
 	done
 	echo
-	row 'окружение ' "$shown · терминал: $term · AUR: $(aur_helper || echo нет)"
+	row 'окружение ' "$shown · $term · AUR: $(aur_helper || echo нет)"
 	row 'запуск    ' "значок Arch-Update в трее или меню приложений"
 	row 'демо      ' "  ~/.local/bin/arch-update-launcher --demo"
 	if ((timer)); then
@@ -690,6 +780,9 @@ summary() {
 		row 'обновления' "новые версии приезжают при запуске" "проверить сейчас: ~/.local/bin/arch-update-cactus-sync"
 	fi
 	row 'отчёты    ' "$reports — переключить: Arch-Update → Настройки"
+	if [[ -f $CHANNEL ]]; then
+		row 'версия    ' "проверочная, из ветки dev" "обычную вернёт та же команда установки без ARCH_UPDATE_CHANNEL=dev"
+	fi
 	block
 	echo
 	if ((!timer)); then
@@ -700,9 +793,12 @@ summary() {
 		warn "в GNOME значок в трее появится только с расширением AppIndicator:" \
 			"  sudo pacman -S gnome-shell-extension-appindicator" "затем перелогинься и включи его в «Расширениях»"
 	fi
-	if [[ $de == "?" ]]; then
-		warn "окружение без автозапуска? Добавь в автозапуск своего WM:" "  sleep 3 && arch-update --tray"
-	fi
+	# the desktops that start what ~/.config/autostart names; a bare window manager does not
+	case ${de,,} in
+	*kde* | *gnome* | *xfce* | *cinnamon* | *mate* | *lxqt* | *lxde* | *budgie* | *cosmic* | *unity* | *pantheon* | \
+		*deepin* | *enlightenment*) ;;
+	*) warn "окружение без автозапуска? Добавь в автозапуск своего WM:" "  $tray" ;;
+	esac
 }
 
 uninstall() {
@@ -713,11 +809,19 @@ uninstall() {
 	fi
 	rm -f "$UNITS/arch-update-cactus-sync.service" "$UNITS/arch-update-cactus-sync.timer"
 	systemctl --user daemon-reload 2>/dev/null || true
+	# our icon, its window with it (an update in there goes on to its end by itself); then arch-update's own one again
+	busctl --user --quiet call "$APP" /app "$APP" quit 2>/dev/null || true
 	for p in "${PROGRAMS[@]}"; do
 		[[ -L $BIN/$p ]] && rm -f "$BIN/$p"
 	done
 	rm -f "$APPS/arch-update.desktop" "$HOME/.local/share/konsole/ArchUpdate.profile" \
-		"$HOME/.local/share/konsole/ArchUpdate.colorscheme"
+		"$HOME/.local/share/konsole/ArchUpdate.colorscheme" "$ICONS/archupdate.svg" "$ICONS/arch-update-blue.svg" \
+		"$ICONS/arch-update_updates-available-blue.svg" "$ICONS/arch-update_updates-available-blue-cb.svg" \
+		"$HOME/.local/state/arch-update.json" "$CHANNEL"      # the size of the window; the branch it followed
+	if grep -qs arch-update-launcher "$AUTOSTART"; then
+		rm -f "$AUTOSTART"
+		command -v arch-update >/dev/null && arch-update --tray --enable >/dev/null 2>&1 </dev/null || true
+	fi
 	ok "удалено" "программы, пункт меню, профиль Konsole, фоновая проверка"
 	mark '' '' "Остались сам arch-update и его значок в трее, журналы и настройки ($state) и папка $dest." \
 		"Её можно убрать вручную:" "  rm -rf $dest"
@@ -840,6 +944,7 @@ main() {
 		# only the installed copy: from a development clone it would point the machine at that clone
 		[[ $ROOT == "$DEST_REAL" ]] || die "--sync только для установленной копии: $DEST/install.sh --sync"
 		install_files
+		renew_icon
 		;;
 	--check) self_check ;;
 	--uninstall) uninstall ;;

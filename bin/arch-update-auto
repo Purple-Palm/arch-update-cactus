@@ -2,7 +2,7 @@
 """arch-update-auto: run arch-update in the plain terminal and answer its routine questions.
 
 The logic lives in lib/engine.py next to this program (shared with the
-full-screen arch-update-ui). Risky or unrecognised questions are handed back to
+animated arch-update-ui). Risky or unrecognised questions are handed back to
 you (bell + notification); Ctrl+] switches to manual mode. Closing the window
 never interrupts pacman. Every run is logged to
 ~/.local/state/arch-update-auto/logs/ (latest.log = newest). With

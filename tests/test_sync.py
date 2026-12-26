@@ -6,8 +6,8 @@ tree in a bare repository, installs it into an empty HOME the way install.sh doe
 versions and runs the sync: a good one is taken, a broken one is rolled back, one CI has not
 passed is left alone, a check cut short is redone, a launch never opens a version that is still
 being checked, edits in the installed copy are saved and undone, a development clone is never
-touched, an unreachable GitHub is reported once, and a machine installed from the former "stable"
-branch follows the tag.
+touched, an unreachable GitHub is reported once, a machine installed from the former "stable"
+branch follows the tag, and one that tries the branch "dev" follows that for as long as it is there.
 
   python3 tests/test_sync.py
 Promote runs CI's promote step, cut out of .github/workflows/test.yml, against the same kind of
@@ -26,9 +26,14 @@ the final report once, after the console too), a window killed leaves the termin
 opens starts nothing, an Enter pressed as the install ends answers nothing, the tray never gets the window's
 terminal and comes up in the user's own language, the window installs only the python packages it lacks (and a no
 stops the install), a retry that worked is no warning afterwards, and when the window cannot start (the terminal too
-small, NO_COLOR) the install is text. InstallerFrame: the window's output frame shows real pacman output as a
-terminal would, and Ctrl+C waiting for pacman is told without the update's way round it.
-Needs git; the UI self-test inside and the terminal runs need python-pexpect, the window's runs python-pyte.
+small, NO_COLOR) the install is text. All of that on a machine without PyQt6, whose window is a terminal's and whose
+icon is arch-update's own. OwnIcon is the same machine with PyQt6: the install and a self-update give it the app's own
+icon (lib/tray.py) under the name of arch-update's autostart entry, one the user switched off stays off, one that
+runs is told to become the new version, and an uninstall gives arch-update's own one back.
+InstallerFrame: the window's output frame shows real pacman output as a terminal would, and Ctrl+C waiting for pacman
+is told without the update's way round it.
+Needs git; the UI self-test inside and the terminal runs need python-pexpect, the window's runs python-pyte, OwnIcon
+python-pyqt6 (skipped without it).
 """
 import fcntl
 import os
@@ -225,6 +230,30 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.read_state("sync.ok"), v2)
         self.assertEqual(self.sync(), 0)
 
+    def test_a_machine_that_tries_dev_follows_that_branch(self):
+        with open(os.path.join(self.state, "channel"), "w") as f:
+            f.write("dev\n")                                    # as install.sh leaves it (ARCH_UPDATE_CHANNEL=dev)
+        git(self.src, "push", "-q", "origin", "HEAD:refs/heads/dev")
+        self.assertEqual(self.sync(), 0)
+        v2 = self.push("README.md", "\nновая строка\n", "v2")   # main and the tag: not for this machine
+        self.assertEqual(self.sync(), 0)
+        self.assertEqual(self.head(), self.v1)
+        git(self.src, "push", "-q", "origin", "HEAD:refs/heads/dev")
+        self.assertEqual(self.sync(), 10)
+        self.assertEqual(self.head(), v2)
+        with open(os.path.join(self.src, "lib/engine.py"), "a") as f:
+            f.write("\ndef broken(:\n")
+        git(self.src, "commit", "-qam", "broken")
+        git(self.src, "push", "-q", "origin", "HEAD:refs/heads/dev")
+        self.assertEqual(self.sync(), 1)                         # checked on the machine like any other
+        self.assertEqual(self.head(), v2)
+        # the branch is gone: back to the tag, never stuck on what it had
+        git(self.src, "reset", "-q", "--hard", v2)
+        v3 = self.push("README.md", "\nещё строка\n", "v3")
+        git(self.src, "push", "-q", "origin", ":refs/heads/dev")
+        self.assertEqual(self.sync(), 10)
+        self.assertEqual(self.head(), v3)
+
     def test_edits_in_the_installed_copy_are_saved_and_undone(self):
         with open(os.path.join(self.dest, "README.md"), "a") as f:
             f.write("\nправка руками\n")
@@ -392,7 +421,7 @@ STUBS = {
     "pacman": "exit 0", "sudo": "exit 0", "yay": "exit 0", "kitty": "exit 0", "setsid": "exit 0",
     "fc-list": "echo 'Noto Sans'",
     "systemctl": "exit 1",                  # no user systemd: no timers, nothing reaches a real session
-    "pgrep": "exit 1", "pkill": "exit 0",
+    "pgrep": "exit 1", "pkill": "exit 0", "busctl": "exit 1",
     # like the real one: its files under XDG_CONFIG_HOME, and it refuses to overwrite either of them
     "arch-update": 'config=${XDG_CONFIG_HOME:-$HOME/.config}\n'
                    'echo "$*" >>"$HOME/arch-update.calls"\n'
@@ -500,7 +529,9 @@ class Window:
         self.child.send(keys)
 
 
-class Install(unittest.TestCase):
+class Machine(unittest.TestCase):
+    """An Arch machine to install on: an empty HOME, stubs in front of everything install.sh would reach for."""
+
     def setUp(self):
         if os.geteuid() == 0:
             self.skipTest("install.sh refuses to run as root")
@@ -522,6 +553,15 @@ class Install(unittest.TestCase):
         self.env = {"HOME": self.home, "USER": "tester", "PATH": stubs + ":/usr/bin:/bin", "TERM": "dumb",
                     "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": gitconfig,
                     "GIT_ALLOW_PROTOCOL": "file", "TMPDIR": self.tmpdir}
+        self.without_pyqt6()
+
+    def without_pyqt6(self):
+        """Whatever the machine that runs the tests has: here `import PyQt6` fails."""
+        fake = os.path.join(self.tmp, "without", "PyQt6")
+        os.makedirs(fake, exist_ok=True)
+        with open(os.path.join(fake, "__init__.py"), "w") as f:
+            f.write('raise ImportError("no PyQt6 on this machine")\n')
+        self.env["PYTHONPATH"] = os.path.dirname(fake)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -601,6 +641,8 @@ class Install(unittest.TestCase):
         self.assertNotIn("\x1b", out)
         self.assertEqual([line for line in out.splitlines() if len(line) > 80], [])
 
+
+class Install(Machine):
     def test_first_install_on_a_clean_machine(self):
         status, out = self.install(TERM="xterm-256color")       # a desktop terminal's TERM, the output to a pipe
         self.assertEqual(status, 0, out)
@@ -617,6 +659,7 @@ class Install(unittest.TestCase):
         # no graphical session to show it in: the icon is promised for the next login, not claimed
         self.assertIn("✓ arch-update · настроен, значок появится при входе", out)
         self.assertIn("Готово — Arch Update by Cactus", out)
+        self.assertIn("терминал: kitty", out)                    # no PyQt6: the window is a terminal's
         # no user systemd here, so no timers: the report must not promise hourly updates
         self.assertNotIn("раз в час", out)
         self.assertIn("фоновые проверки не включились", out)
@@ -627,6 +670,30 @@ class Install(unittest.TestCase):
         # the banner shows once, not again in the copy the bootstrap starts
         self.assertEqual(out.count(BANNER_ROW), 1, out)
         self.assertPlainAndNarrow(out)
+
+    def test_a_machine_can_try_the_branch_dev(self):
+        src = os.path.join(self.tmp, "src")
+        git(src, "commit", "-q", "--allow-empty", "-m", "for dev")
+        git(src, "push", "-q", "origin", "HEAD:refs/heads/dev")
+        dest = os.path.join(self.home, ".local/share/arch-update-cactus")
+        channel = os.path.join(self.home, ".local/state/arch-update-auto/channel")
+        status, out = self.install(ARCH_UPDATE_CHANNEL="dev")
+        self.assertEqual(status, 0, out)
+        self.assertEqual(git(dest, "rev-parse", "HEAD"), git(src, "rev-parse", "HEAD"))
+        with open(channel) as f:
+            self.assertEqual(f.read(), "dev\n")
+        self.assertRegex(out, r"версия +проверочная, из ветки dev")
+        self.assertPlainAndNarrow(out)
+        # the same command without the variable brings the tested version back
+        status, out = self.install()
+        self.assertEqual(status, 0, out)
+        self.assertEqual(git(dest, "rev-parse", "HEAD"), self.tag)
+        self.assertFalse(os.path.exists(channel))
+        self.assertNotIn("проверочная", out)
+        # nothing else goes by that name
+        status, out = self.install(ARCH_UPDATE_CHANNEL="main")
+        self.assertNotEqual(status, 0, out)
+        self.assertIn("есть только stable и dev", out)
 
     def test_with_user_systemd_the_report_promises_the_timer(self):
         self.stub("systemctl", "exit 0")                    # a desktop session: user systemd, the timers enable
@@ -1241,6 +1308,177 @@ class Install(unittest.TestCase):
             calls = f.read().splitlines()
         self.assertEqual(calls.count("--gen-config"), 1, calls)
         self.assertEqual(calls.count("--tray --enable"), 1, calls)
+
+
+class OwnIcon(Machine):
+    """A machine with PyQt6: the app's own icon and window. What install.sh starts and asks of the running icon goes
+    to stubs that write it down (HOME/started, HOME/asked)."""
+
+    AUTOSTART = ".config/autostart/arch-update-tray.desktop"
+    ICONS = ("archupdate", "arch-update-blue", "arch-update_updates-available-blue",
+             "arch-update_updates-available-blue-cb")
+
+    def setUp(self):
+        super().setUp()
+        del self.env["PYTHONPATH"]
+        if subprocess.run([sys.executable, "-c", "import PyQt6.QtWidgets, PyQt6.QtDBus"], capture_output=True).returncode:
+            self.skipTest("no python-pyqt6")
+        self.stub("python3", f'exec {shlex.quote(sys.executable)} "$@"')
+        self.stub("setsid", '[[ $1 == --ctty ]] && exec /usr/bin/setsid "$@"\necho "$*" >>"$HOME/started"')  # lib/vt.py's
+        self.icon_runs(False)
+
+    def icon_runs(self, yes, shown=True):
+        """The session bus as install.sh sees it: whether our icon has its name there, and shows in a tray."""
+        self.stub("busctl", 'echo "$*" >>"$HOME/asked"\n' + (
+            f'[[ "$*" == *" shown" ]] && echo "b {str(shown).lower()}"\nexit 0' if yes else "exit 1"))
+
+    def said(self, name):
+        try:
+            with open(os.path.join(self.home, name)) as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def entry(self):
+        with open(os.path.join(self.home, self.AUTOSTART)) as f:
+            return f.read()
+
+    def installed(self, *args, **env):
+        """The installed copy's install.sh with args."""
+        r = subprocess.run([os.path.join(self.home, ".local/share/arch-update-cactus/install.sh"), *args],
+                           env=dict(self.env, **env), stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+    def test_a_clean_machine_gets_the_apps_own_icon_and_window(self):
+        launcher = os.path.join(self.home, ".local/bin/arch-update-launcher")
+        status, out = self.install()
+        self.assertEqual(status, 0, out)
+        self.assertIn("окно: своё", out)
+        self.assertIn("✓ arch-update · настроен, значок появится при входе", out)
+        self.assertRegex(self.entry(), rf'(?m)^Exec="{re.escape(launcher)}" --tray$')
+        self.assertEqual(self.said("started"), [f"-f {launcher} --tray"])
+        for name in self.ICONS:                                       # ours, and in our style arch-update's own
+            self.assertTrue(os.path.isfile(os.path.join(
+                self.home, ".local/share/icons/hicolor/scalable/apps", name + ".svg")), name)
+        with open(os.path.join(self.home, "arch-update.calls")) as f:
+            self.assertNotIn("--tray --enable", f.read())             # arch-update's applet is not set up beside it
+        self.assertPlainAndNarrow(out)
+
+    def test_the_icon_is_claimed_only_when_it_shows_in_a_tray(self):
+        status, out = self.install(DISPLAY=":0", XDG_CURRENT_DESKTOP="KDE")
+        self.assertEqual(status, 0, out)
+        self.assertIn("  ! значок в трее не запустился:\n      ~/.local/bin/arch-update-launcher --tray\n", out)
+        self.icon_runs(True, shown=False)                             # it runs, but this desktop has no tray
+        status, out = self.install(DISPLAY=":0", XDG_CURRENT_DESKTOP="KDE")
+        self.assertIn("значок в трее не запустился", out)
+        self.icon_runs(True)
+        started = self.said("started")
+        status, out = self.install(DISPLAY=":0", XDG_CURRENT_DESKTOP="KDE")
+        self.assertEqual(status, 0, out)
+        self.assertIn("  ✓ arch-update · настроен, значок в трее\n", out)
+        self.assertNotIn("не запустился", out)
+        self.assertEqual(self.said("started"), started)               # the one that runs takes the new version itself
+        self.assertTrue(any(line.endswith(" renew") for line in self.said("asked")), self.said("asked"))
+
+    def test_a_bare_window_manager_is_told_what_to_start(self):
+        status, out = self.install(XDG_CURRENT_DESKTOP="sway")
+        self.assertEqual(status, 0, out)
+        self.assertIn("окружение без автозапуска? Добавь в автозапуск своего WM:\n"
+                      "      ~/.local/bin/arch-update-launcher --tray\n", out)
+        status, out = self.install(XDG_CURRENT_DESKTOP="KDE")
+        self.assertNotIn("окружение без автозапуска", out)
+
+    def test_a_self_update_puts_our_icon_in_the_place_of_arch_updates(self):
+        self.without_pyqt6()                                          # as every machine was: the applet, its entry
+        status, out = self.install()
+        self.assertEqual(status, 0, out)
+        self.assertEqual(self.entry(), "")                            # the stub's own (arch-update --tray --enable)
+        del self.env["PYTHONPATH"]
+        self.stub("pgrep", '[[ -e $HOME/applet.gone ]] && exit 1\nexit 0')
+        self.stub("pkill", 'echo "$*" >>"$HOME/ended"; touch "$HOME/applet.gone"')
+        before = self.said("started")
+        status, out = self.installed("--sync")
+        self.assertEqual(status, 0, out)
+        launcher = os.path.join(self.home, ".local/bin/arch-update-launcher")
+        self.assertIn(f'Exec="{launcher}" --tray', self.entry())
+        self.assertEqual(self.said("ended"), ["-xu tester arch-update-tra"])
+        self.assertEqual(self.said("started")[len(before):], [f"-f {launcher} --tray"])
+        # the next one finds our entry: nothing is started or ended again
+        status, out = self.installed("--sync")
+        self.assertEqual(status, 0, out)
+        self.assertEqual(len(self.said("started")), len(before) + 1)
+
+    def test_what_dev_set_up_goes_before_the_tested_version_comes_back(self):
+        git(os.path.join(self.tmp, "src"), "push", "-q", "origin", "HEAD:refs/heads/dev")
+        status, out = self.install(ARCH_UPDATE_CHANNEL="dev")
+        self.assertEqual(status, 0, out)
+        self.icon_runs(True)
+        status, out = self.install()                                  # it may be older than our icon: arch-update's first
+        self.assertEqual(status, 0, out)
+        self.assertIn("--user --quiet call org.cactus.ArchUpdate /app org.cactus.ArchUpdate quit", self.said("asked"))
+        self.assertIn("--tray --enable", self.said("arch-update.calls"))
+        self.assertNotIn("удалено", out)
+
+    def test_a_self_update_starts_no_icon_the_user_does_not_want(self):
+        status, out = self.install()
+        self.assertEqual(status, 0, out)
+        path = os.path.join(self.home, self.AUTOSTART)
+        off = "[Desktop Entry]\nType=Application\nExec=arch-update --tray\nHidden=true\n"
+        started = self.said("started")
+        for left in (None, off, off.replace("Hidden=true", "X-GNOME-Autostart-enabled=false")):
+            with self.subTest(left=left):
+                os.remove(path)
+                if left:
+                    with open(path, "w") as f:
+                        f.write(left)
+                status, out = self.installed("--sync")
+                self.assertEqual(status, 0, out)
+                if left:
+                    self.assertEqual(self.entry(), left)
+                else:
+                    self.assertFalse(os.path.exists(path))
+                    open(path, "w").close()
+        self.assertEqual(self.said("started"), started)
+
+    def test_a_self_update_renews_the_icon_that_runs(self):
+        status, out = self.install()
+        self.assertEqual(status, 0, out)
+        self.icon_runs(True)
+        started = self.said("started")
+        status, out = self.installed("--sync")
+        self.assertEqual(status, 0, out)
+        self.assertEqual(self.said("started"), started)
+        self.assertEqual(self.said("asked")[-1],
+                         "--user --quiet call org.cactus.ArchUpdate /icon org.cactus.ArchUpdate renew")
+
+    def test_an_uninstall_gives_arch_updates_own_icon_back(self):
+        status, out = self.install()
+        self.assertEqual(status, 0, out)
+        self.icon_runs(True)
+        status, out = self.installed("--uninstall")
+        self.assertEqual(status, 0, out)
+        self.assertEqual(self.said("asked")[-1],
+                         "--user --quiet call org.cactus.ArchUpdate /app org.cactus.ArchUpdate quit")
+        self.assertEqual(self.entry(), "")                            # arch-update's own entry (the stub's) again
+        left = [os.path.join(d, f) for d, _, files in os.walk(self.home) for f in files + os.listdir(d)
+                if ".local/share/arch-update-cactus" not in d and re.search("launcher|archupdate|arch-update.*svg", f)]
+        self.assertEqual(left, [])
+
+    def test_the_new_versions_window_is_checked_before_it_is_taken(self):
+        status, out = self.installed_check_with("raise RuntimeError('a window that cannot be drawn')")
+        self.assertNotEqual(status, 0, out)
+        self.assertIn("a window that cannot be drawn", out)
+
+    def installed_check_with(self, broken):
+        status, out = self.install()
+        self.assertEqual(status, 0, out)
+        path = os.path.join(self.home, ".local/share/arch-update-cactus/lib/tray.py")
+        with open(path) as f:
+            text = f.read()
+        at = text.index("    now = time.time()\n", text.index("def self_test("))
+        with open(path, "w") as f:
+            f.write(text[:at] + f"    {broken}\n" + text[at:])
+        return self.installed("--check")
 
 
 if __name__ == "__main__":

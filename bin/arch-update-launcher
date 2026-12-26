@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# arch-update-launcher: opens the full-screen Arch Update UI (by Cactus) in its own terminal window.
-# The tray icon, its notification's "Run" and the menu entry all come here (share/arch-update.desktop.in).
-# First it installs a newer tested version of the updater if there is one (arch-update-cactus-sync).
+# arch-update-launcher: opens Arch Update by Cactus in its own window (lib/tray.py), or in a terminal's.
+# The menu entry, the notification's "Run" and the icon in the tray all come here (share/arch-update.desktop.in).
 #
-#   arch-update-launcher [--demo]     start the UI (arguments are passed to arch-update-ui)
+#   arch-update-launcher [--demo]     show the window, open one if there is none (a demo gets a window of its own)
+#   arch-update-launcher --tray       only the icon in the tray (that is how it starts after login)
+#   arch-update-launcher --in-terminal [--demo | --tray]
+#                                     the same in a terminal of the desktop's and with arch-update's own icon:
+#                                     where PyQt6 is missing, or when $ARCH_UPDATE_TERMINAL names a terminal
+#   arch-update-launcher --inside     what runs inside the window: a newer tested version of the updater is
+#                                     installed if there is one (arch-update-cactus-sync), then the UI starts
 #   arch-update-launcher --terminal   print the terminal that would be used (exit 1: none found)
 #
 # Without a working arch-update-ui the plain arch-update-auto runs the update instead. It has no
@@ -15,6 +20,7 @@ BIN=$(dirname "$(realpath "$0")")
 TERMINALS=(konsole kitty alacritty foot wezterm ptyxis gnome-terminal kgx xfce4-terminal mate-terminal
 	xdg-terminal-exec terminator tilix lxterminal xterm)
 BG='#0b0e17' FG='#c9d1e3' TITLE='Arch Update'
+W=137 H=38                                  # cells of a new window: about as large as the app's own
 
 pick_terminal() {
 	local t
@@ -24,56 +30,66 @@ pick_terminal() {
 	return 1
 }
 
-# Print the command line that runs "$@" full-screen in terminal $1, one word per line.
+# Print the command line that runs "$@" in a window of terminal $1, one word per line.
 terminal_cmd() {
 	local t=$1
 	shift
 	case $t in
-	konsole) printf '%s\n' konsole --separate --fullscreen --profile ArchUpdate --hide-menubar --hide-tabbar \
-		--hide-toolbars -p "tabtitle=$TITLE" -e "$@" ;;
-	kitty) printf '%s\n' kitty --class arch-update --title "$TITLE" --start-as fullscreen -o "background=$BG" \
-		-o "foreground=$FG" -o window_padding_width=20 -o font_size=13 "$@" ;;
-	alacritty) printf '%s\n' alacritty --class arch-update --title "$TITLE" -o 'window.startup_mode="Fullscreen"' \
-		-o "colors.primary.background=\"$BG\"" -o "colors.primary.foreground=\"$FG\"" \
-		-o 'window.padding={x=20,y=20}' -o font.size=13 -e "$@" ;;
-	foot) printf '%s\n' foot --fullscreen --title "$TITLE" --app-id arch-update -o "colors-dark.background=${BG#\#}" \
-		-o "colors-dark.foreground=${FG#\#}" -o pad=20x20 "$@" ;;
-	wezterm) printf '%s\n' wezterm start --always-new-process --class arch-update -- "$@" ;;
-	ptyxis) printf '%s\n' ptyxis --fullscreen --title="$TITLE" -- "$@" ;;
-	gnome-terminal) printf '%s\n' gnome-terminal --full-screen --hide-menubar --title "$TITLE" -- "$@" ;;
+	konsole) printf '%s\n' konsole --separate --profile ArchUpdate --hide-menubar --hide-tabbar --hide-toolbars \
+		-p "tabtitle=$TITLE" -p "TerminalColumns=$W" -p "TerminalRows=$H" -e "$@" ;;
+	kitty) printf '%s\n' kitty --class arch-update --title "$TITLE" -o "background=$BG" -o "foreground=$FG" \
+		-o remember_window_size=no -o "initial_window_width=${W}c" -o "initial_window_height=${H}c" \
+		-o window_padding_width=8 -o font_size=11 "$@" ;;
+	alacritty) printf '%s\n' alacritty --class arch-update --title "$TITLE" -o "window.dimensions.columns=$W" \
+		-o "window.dimensions.lines=$H" -o "colors.primary.background=\"$BG\"" \
+		-o "colors.primary.foreground=\"$FG\"" -o 'window.padding={x=8,y=8}' -o font.size=11 -e "$@" ;;
+	foot) printf '%s\n' foot --window-size-chars="${W}x$H" --title "$TITLE" --app-id arch-update \
+		-o "colors-dark.background=${BG#\#}" -o "colors-dark.foreground=${FG#\#}" -o pad=8x8 "$@" ;;
+	wezterm) printf '%s\n' wezterm --config "initial_cols=$W" --config "initial_rows=$H" start \
+		--always-new-process --class arch-update -- "$@" ;;
+	ptyxis) printf '%s\n' ptyxis --new-window --title="$TITLE" -- "$@" ;;
+	gnome-terminal) printf '%s\n' gnome-terminal --geometry="${W}x$H" --hide-menubar --title "$TITLE" -- "$@" ;;
 	kgx) printf '%s\n' kgx --title "$TITLE" -- "$@" ;;
-	xfce4-terminal) printf '%s\n' xfce4-terminal --disable-server --fullscreen --hide-menubar --hide-toolbar \
-		--hide-scrollbar -T "$TITLE" --color-bg="$BG" --color-text="$FG" -x "$@" ;;
-	mate-terminal) printf '%s\n' mate-terminal --full-screen --hide-menubar -t "$TITLE" -x "$@" ;;
+	xfce4-terminal) printf '%s\n' xfce4-terminal --disable-server --geometry="${W}x$H" --hide-menubar \
+		--hide-toolbar --hide-scrollbar -T "$TITLE" --color-bg="$BG" --color-text="$FG" -x "$@" ;;
+	mate-terminal) printf '%s\n' mate-terminal --geometry="${W}x$H" --hide-menubar -t "$TITLE" -x "$@" ;;
 	xdg-terminal-exec) printf '%s\n' xdg-terminal-exec "$@" ;;
-	terminator) printf '%s\n' terminator --fullscreen -T "$TITLE" -x "$@" ;;
-	tilix | lxterminal) printf '%s\n' "$t" -t "$TITLE" -e "$*" ;;
-	xterm) printf '%s\n' xterm -fullscreen -bg "$BG" -fg "$FG" -fa Hack -fs 13 -T "$TITLE" -e "$@" ;;
+	terminator) printf '%s\n' terminator -T "$TITLE" -x "$@" ;;
+	tilix | lxterminal) printf '%s\n' "$t" --geometry="${W}x$H" -t "$TITLE" -e "$*" ;;
+	xterm) printf '%s\n' xterm -geometry "${W}x$H" -bg "$BG" -fg "$FG" -fa Hack -fs 11 -T "$TITLE" -e "$@" ;;
 	*) printf '%s\n' "$t" -e "$@" ;;
 	esac
 }
 
-if [[ ${1-} == --terminal ]]; then
-	pick_terminal
-	exit
-fi
+# A systemd scope of its own for what runs in the window: the icon's service ends at logout or when it is started
+# again, with everything in it, and an update must not go with it. Where it cannot be had nothing changes.
+own_scope() {
+	local unit=arch-update-ui-$$.scope i
+	[[ -S ${XDG_RUNTIME_DIR-}/systemd/private && $(<"/proc/$$/cgroup") != *"$unit"* ]] || return 0
+	timeout 5 busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+		org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' "$unit" fail \
+		2 PIDs au 1 $$ CollectMode s inactive-or-failed 0 >/dev/null 2>&1 || return 0
+	for ((i = 0; i < 20; i++)); do              # done a moment after systemd's answer
+		[[ $(<"/proc/$$/cgroup") == *"$unit"* ]] && break
+		sleep 0.05
+	done
+}
 
 # A newer tested version? Install it, then start that version of this launcher.
-if [[ -z ${ARCH_UPDATE_SYNCED-} ]]; then
+sync_first() {
+	[[ -z ${ARCH_UPDATE_SYNCED-} ]] || return 0
 	"$BIN/arch-update-cactus-sync" --quick
 	if [[ $? -eq 10 ]]; then
 		export ARCH_UPDATE_SYNCED=1
 		exec "$BIN/arch-update-launcher" "$@"
 	fi
-fi
-
-term=$(pick_terminal) || {
-	notify-send -a Arch-Update "Arch Update" "Не найден терминал. Переустанови: ~/.local/share/arch-update-cactus/install.sh" \
-		2>/dev/null
-	exit 1
 }
-prog=$BIN/arch-update-ui
-if [[ ! -x $prog ]]; then
+
+# prog = what runs in the window
+pick_program() {
+	local arg msg
+	prog=$BIN/arch-update-ui
+	[[ ! -x $prog ]] || return 0
 	# The demo must never touch the system: no stand-in for it, the real update least of all.
 	for arg in "$@"; do
 		if [[ $arg == --demo ]]; then
@@ -85,7 +101,37 @@ if [[ ! -x $prog ]]; then
 		fi
 	done
 	prog=$BIN/arch-update-auto
-fi
+}
+
+mode=${1-}
+case $mode in
+--terminal)
+	pick_terminal
+	exit
+	;;
+--inside)
+	own_scope
+	sync_first "$@"
+	shift
+	pick_program "$@"
+	exec "$prog" "$@"
+	;;
+--in-terminal) shift ;;
+*)
+	if [[ -z ${ARCH_UPDATE_TERMINAL-} ]] && command -v python3 >/dev/null; then
+		exec python3 "$(dirname "$BIN")/lib/tray.py" "$@"        # comes back with --in-terminal where it cannot run
+	fi
+	;;
+esac
+
+[[ ${1-} != --tray ]] || exec arch-update --tray
+sync_first --in-terminal "$@"
+term=$(pick_terminal) || {
+	notify-send -a Arch-Update "Arch Update" "Не найден терминал. Переустанови: ~/.local/share/arch-update-cactus/install.sh" \
+		2>/dev/null
+	exit 1
+}
+pick_program "$@"
 export ARCH_UPDATE_TERMINAL_USED=$term      # for the update report, if the user allows reports
 mapfile -t cmd < <(terminal_cmd "$term" "$prog" "$@")
 exec "${cmd[@]}"

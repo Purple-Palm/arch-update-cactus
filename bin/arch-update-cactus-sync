@@ -20,6 +20,7 @@ LOG=$STATE/sync.log
 OK=$STATE/sync.ok
 REJECTED=$STATE/sync.rejected
 TAG=stable
+[[ $(cat "$STATE/channel" 2>/dev/null) != dev ]] || TAG=dev      # this machine tries that branch (see install.sh)
 CHECK_SECS=120          # a self-test that hangs counts as failed (it takes seconds even on a slow laptop)
 mkdir -p "$STATE"
 
@@ -110,6 +111,10 @@ if [[ $head != "$(cat "$OK" 2>/dev/null)" ]]; then
 fi
 
 # 3. Anything newer on GitHub? A public repository needs no credentials.
+if [[ $TAG == dev ]]; then
+	timeout "$wait" git -c credential.helper= ls-remote --exit-code origin refs/heads/dev >/dev/null 2>&1
+	(($? != 2)) || TAG=stable                   # the branch is gone: what it had is in stable
+fi
 if ! err=$(timeout "$wait" git -c credential.helper= fetch --quiet origin "$TAG" 2>&1); then
 	err=${err:-нет ответа за $wait с}
 	err=${err//$'\n'/ }
