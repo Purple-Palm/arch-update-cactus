@@ -210,9 +210,9 @@ def slider(c, x, y, w, at, n):
 
 def options(c, x, y, w, groups, row, hover=None):
     """A page of settings from row y to the hints. groups: [(heading, [(name, value, the value in words, explanation), ...]), ...];
-    a value is True or False for a switch, (at, n) for a slider with n places, None if it is not known. `row` counts the lines of all
-    groups. The explanation of the chosen line stands on a plate beside it, or below everything in a narrow window. Clicks:
-    "row 2", "flip 2", "less 2", "more 2", and "pick 2 5" for place 5 of the slider in line 2."""
+    a value is True or False for a switch, (at, n) for a slider with n places, "" for a line that opens something, None if it is not
+    known. `row` counts the lines of all groups. The explanation of the chosen line stands on a plate beside it, or below everything
+    in a narrow window. Clicks: "row 2", "flip 2", "less 2", "more 2", and "pick 2 5" for place 5 of the slider in line 2."""
     n, side = sum(len(lines) for _, lines in groups), w >= 112
     room = c.h - 3 - y - 3 * (not side)
     loose = room >= n * 2 + len(groups) * 2 - 1
@@ -242,7 +242,8 @@ def options(c, x, y, w, groups, row, hover=None):
                 for q in range(14):
                     c.hit(at + 1 + q, y, 1, f"pick {i} {round(q / 13 * (value[1] - 1))}")
             elif value is not None:
-                switch(c, at + 1, y, value)
+                if value != "":
+                    switch(c, at + 1, y, value)
                 c.hit(at, y, x + wide - at, f"flip {i}")
             c.put(at + 21, y, words, WHITE if here else DIM if not value else TEXT, bold=here)
             y += 1 + loose

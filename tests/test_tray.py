@@ -510,19 +510,18 @@ class Inside(unittest.TestCase):
     """tray.App: a program in the window, drawn on the window's canvas."""
 
     def app(self, code, w=84, h=25):
-        self.over = []
-        app = tray.App([], lambda: self.over.append(1))
+        app = tray.App([], None)
         app.COMMAND = [sys.executable, "-c", code]
         self.canvas = tray.window.Canvas(w, h)
         self.addCleanup(app.close)
         self.app_ = app
         return app
 
-    def shows(self, text, seconds=10):
+    def shows(self, text, times=1):
         def there():
             self.app_.draw(self.canvas, time.time())
-            return text in "\n".join("".join(row) for row in self.canvas.ch)
-        self.assertTrue(turn(there, seconds), "\n".join("".join(row).rstrip() for row in self.canvas.ch))
+            return "\n".join("".join(row) for row in self.canvas.ch).count(text) >= times
+        self.assertTrue(turn(there), "\n".join("".join(row).rstrip() for row in self.canvas.ch))
 
     def row(self, y):
         return "".join(self.canvas.ch[y]).rstrip()
@@ -545,17 +544,18 @@ class Inside(unittest.TestCase):
     def test_keys_text_and_the_end(self):
         app = self.app(self.SHOW)
         self.shows("third")
-        for key, sent in (("ы", "ы".encode()), ("enter", b"\r"), ("wheelup", b"\x1b[A" * 3), ("ctrl-]", b"\x1d")):
+        for key, sent, times in (("ы", "ы".encode(), 1), ("enter", b"\r", 1), ("wheelup", b"\x1b[A", 3),
+                                 ("ctrl-]", b"\x1d", 1)):
             self.app_.prog.screen.other = object() if key == "wheelup" else None       # as in a full-screen program
             app.key(key)
             self.app_.prog.screen.other = None
-            self.shows(repr(sent))
+            self.shows(repr(sent)[2:-1], times)                          # read one by one or all at once
         app.paste("pasted")
         self.shows(repr(b"pasted"))
         for key in ("drag", "drop", "right:x"):                          # the window's own words are no text
             app.key(key)
         app.key("q")
-        self.assertTrue(turn(lambda: self.over))
+        self.assertTrue(turn(lambda: app.quit))
         self.assertNotIn("drag", "".join("".join(r) for r in self.canvas.ch))
 
     def test_text_picked_with_the_mouse(self):
@@ -589,18 +589,18 @@ class Inside(unittest.TestCase):
         self.shows("it broke")
         self.assertTrue(turn(lambda: app.ended))
         turn(seconds=0.2)
-        self.assertEqual(self.over, [])
+        self.assertFalse(app.quit)
         larger = tray.window.Canvas(100, 40)                             # the window can be made larger meanwhile
         app.draw(larger, time.time())
         self.assertEqual([len(row) for row in larger.ch], [100] * 40)
         app.key("enter")
-        self.assertEqual(self.over, [1])
+        self.assertTrue(app.quit)
 
     def test_the_end_is_seen_though_something_goes_on_with_the_terminal(self):
         # a notification that waits for its answer had the window's terminal: the hidden window stayed, empty
         self.app("import subprocess\nprint(subprocess.Popen(['sleep', '30'], start_new_session=True).pid, flush=True)")
         self.app_.draw(self.canvas, time.time())
-        self.assertTrue(turn(lambda: self.over, 8))
+        self.assertTrue(turn(lambda: self.app_.quit, 8))
         os.kill(int(self.app_.prog.screen.rows()[0].text()), signal.SIGKILL)
 
     def test_a_window_nobody_looks_at_asks_for_few_frames(self):
@@ -664,7 +664,7 @@ class Closing(unittest.TestCase):
         app.prog.child.kill()                                            # its program ends while it is hidden
         app.prog.child.wait()
         app.prog.screen.reset()
-        self.assertTrue(turn(lambda: self.desk.window is None))
+        self.assertTrue(turn(lambda: self.desk.wake() or self.desk.window is None))
 
     def test_the_smallest_window_has_a_free_row_for_its_buttons(self):
         app = self.window.app
@@ -715,6 +715,18 @@ call /app quit
 wait $icon; echo "ended:$?"
 ''')
         self.assertEqual([v for v in out if v], ["second:0", "booleanfalse", "renewed", "ended:0"], err)
+
+    def test_without_a_session_bus(self):
+        # nobody would find the icon there, so there is none; the window opens all the same and goes with its program
+        code = ("import os, sys\nsys.path.insert(0, sys.argv.pop(1))\nimport tray\n"
+                "os.execv = lambda *a: os._exit(3)\n"
+                "tray.App.COMMAND = [sys.executable, '-c', 'print(1, flush=True)']\ntray.main()\n")
+        env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={HOME}/no-bus", QT_QPA_PLATFORM="offscreen")
+        for args, status in ((["--tray"], 1), ([], 0)):
+            with self.subTest(args=args):
+                r = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "lib"), *args], env=env,
+                                   capture_output=True, text=True, timeout=30)
+                self.assertEqual((r.returncode, "Traceback" in r.stderr), (status, False), r.stderr)
 
 
 if __name__ == "__main__":

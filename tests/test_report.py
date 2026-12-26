@@ -328,6 +328,26 @@ class Reports(unittest.TestCase):
         self.assertEqual(self.waiting(), [])
         self.assertEqual(report.set_consent(True)["report_id"], s["report_id"])    # the same machine
 
+    def test_a_machine_has_one_id_together_with_the_hub(self):
+        def hub(text):
+            os.makedirs(os.path.dirname(report.HUB), exist_ok=True)
+            with open(report.HUB, "w") as f:
+                f.write(text)
+        hub('{"id": "0badcafe", "laptop": ""}')
+        self.assertEqual((report.report_id(), report.settings()), ("", {}))    # not before the user said yes here
+        self.assertEqual(report.set_consent(True)["report_id"], "0badcafe")
+        hub('{"id": "1badcafe"}')
+        self.assertEqual(report.set_consent(True)["report_id"], "0badcafe")    # one it has is kept
+        for text in ('{"id": "../../x"}', '{"id": 12345678}', "[]", "{", ""):  # whatever stands there
+            with self.subTest(text=text):
+                hub(text)
+                report._write_json(report.SETTINGS, {})
+                self.assertRegex(report.set_consent(True)["report_id"], r"^[0-9a-f]{8}$")
+        hub('{"id": "0badcafe"}')
+        report._write_json(report.SETTINGS, {})
+        self.assertEqual(report.ensure_id(save=False), "0badcafe")             # a report sent by hand: the same
+        self.assertEqual(report.settings(), {})
+
     def test_switching_off_holds_when_the_choice_cannot_be_written(self):
         report.set_consent(True)
         report.after_update(self.result())

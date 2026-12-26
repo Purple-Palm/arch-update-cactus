@@ -11,11 +11,12 @@ What it may have besides:
     quit                  True closes the window
     paste(text)           text from the clipboard (Ctrl+V, Shift+Insert, the middle button)
     shown(yes)            the window has appeared or gone
+    closing()             the window is about to be closed; an answer that is true only hides it in the tray (work goes on in it)
     pointer(what, x, y)   "press", "move", "release" at a cell; an answer that is true keeps the click from being looked up
 The window writes app.mouse (a cell), app.hover (what lies under it) and app.front (is this the active window?).
 """
 
-import glob, json, math, os, signal, sys, time, traceback, unicodedata
+import glob, json, math, os, re, signal, socket, sys, time, traceback, unicodedata
 from PyQt6.QtCore import QByteArray, QEvent, QMetaType, QObject, QPointF, QRectF, Qt, QTimer, pyqtClassInfo, pyqtSlot
 from PyQt6.QtDBus import QDBusArgument, QDBusConnection, QDBusError, QDBusInterface, QDBusMessage
 from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
@@ -296,7 +297,7 @@ def picture(c, scale=2, margin=8):
 # ── the window ──
 SCREENS = "/sys/class/drm/card*-*/dpms"
 MARGIN, CORNER, EDGE = 8, 10, 6
-SMALLEST, USUAL = (84, 24), (135, 38)  # in cells
+SMALLEST, USUAL = (84, 24), (135, 38)  # in cells; a program that needs more changes window.SMALLEST
 BUTTONS = "close", "full", "hide"  # from the right
 
 
@@ -341,8 +342,6 @@ class Window(QWidget):
     # ── size ──
     def letters(self, n):
         self.size_ = max(10, min(30, n))
-        b = Brush(self.size_)
-        self.setMinimumSize(SMALLEST[0] * b.w + 2 * MARGIN, SMALLEST[1] * b.h + 2 * MARGIN)
         self.fit()
 
     def place(self):
@@ -357,9 +356,14 @@ class Window(QWidget):
     def fit(self):
         """A canvas and a picture of it for the size the window has now, in the real pixels of the screen."""
         k = self.devicePixelRatioF()
-        self.brush = b = Brush(round(self.size_ * k))
+        n, m = round(self.size_ * k), round(MARGIN * k)
+        b = Brush(n)
+        self.setMinimumSize(math.ceil((SMALLEST[0] * b.w + 2 * m) / k), math.ceil((SMALLEST[1] * b.h + 2 * m) / k))
         w, h = round(self.width() * k), round(self.height() * k)
-        m = round(MARGIN * k)
+        while n > 8 and ((w - 2 * m) // b.w < SMALLEST[0] or (h - 2 * m) // b.h < SMALLEST[1]):
+            n -= 1  # a desktop with tiles makes windows as small as it likes
+            b = Brush(n)
+        self.brush = b
         self.canvas = Canvas(max(1, (w - 2 * m) // b.w), max(1, (h - 2 * m) // b.h))
         self.x0, self.y0 = (w - self.canvas.w * b.w) // 2, m
         self.rows, self.art = [None] * self.canvas.h, {}
@@ -432,6 +436,10 @@ class Window(QWidget):
             self.motion.stop()
         elif not self.motion.isActive() or self.motion.interval() != 1000 // fast:
             self.motion.start(1000 // fast)
+        self.over()
+
+    def over(self):
+        """Has the program had enough?"""
         if getattr(self.app, "quit", False):
             self.app.quit = False
             self.close()
@@ -666,12 +674,31 @@ class Window(QWidget):
             self.soon()
 
     def closeEvent(self, e):
+        if self.desk.tray and self.tell("closing"):
+            e.ignore()
+            return self.hide()
         self.timer.stop()
         e.accept()
         QTimer.singleShot(0, self.desk.closed)
 
 
 # ── the process ──
+def screen():
+    """Is there a desktop to show anything on? Without one Qt would end the program at once, so this has to be asked before there is a
+    QApplication. A name alone says nothing: it may be left over from a session that is gone."""
+    if os.environ.get("QT_QPA_PLATFORM", "").split(":")[0] in ("offscreen", "minimal", "vnc"):
+        return True
+    way, x = os.environ.get("WAYLAND_DISPLAY"), os.environ.get("DISPLAY", "")
+    here = re.match(r"(?:unix)?:(\d+)", x)
+    doors = [os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), way)] if way else []
+    doors += [f"/tmp/.X11-unix/X{here[1]}", f"\0/tmp/.X11-unix/X{here[1]}"] if here else []
+    for door in doors:
+        with socket.socket(socket.AF_UNIX) as s:
+            if not s.connect_ex(door):
+                return True
+    return bool(x) and not here  # the screen of another computer
+
+
 bus = QDBusConnection.sessionBus()
 NOTES = "org.freedesktop.Notifications"
 
@@ -726,9 +753,10 @@ class Desk(QObject):
         return QSystemTrayIcon.isSystemTrayAvailable()
 
     def first(self):
-        """True for the first process of this user; a later one only asks the first to show its window."""
+        """True for the first process of this user; a later one only asks the first to show its window. Without a session bus they cannot
+        find each other, so every one is the first."""
         bus.registerObject("/app", self.door, QDBusConnection.RegisterOption.ExportAllSlots)
-        if bus.registerService(self.address):
+        if bus.registerService(self.address) or not bus.isConnected():
             return True
         if "--tray" not in sys.argv:
             token = os.environ.get("XDG_ACTIVATION_TOKEN", "")
@@ -741,7 +769,7 @@ class Desk(QObject):
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(s, lambda *_: self.quit())
         wake = QTimer()
-        wake.timeout.connect(lambda: None)
+        wake.timeout.connect(self.wake)
         wake.start(500)
         self.icon.show()
         if "--tray" not in sys.argv:
@@ -750,6 +778,11 @@ class Desk(QObject):
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)  # no tidying up: Qt and Python would do it in an order that ends in a crash
+
+    def wake(self):
+        """Twice a second: signals come through, and a program that ends while its window is hidden is noticed."""
+        if self.window and not self.window.isVisible():
+            self.window.over()
 
     # ── the window ──
     def show(self):

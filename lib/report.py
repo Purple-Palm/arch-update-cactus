@@ -58,6 +58,7 @@ SETTINGS = os.path.join(engine.STATE_DIR, "settings.json")
 REPORTS = os.path.join(engine.STATE_DIR, "reports")
 OUTBOX = os.path.join(REPORTS, "outbox")
 SENT = os.path.join(REPORTS, "sent")
+HUB = os.path.expanduser("~/.local/state/purple-palm-hub/reports/state.json")   # what Purple Palm Dev Hub keeps
 REJECTED = os.path.join(REPORTS, "rejected")
 STATUS = os.path.join(REPORTS, "status.json")
 KEEP = {OUTBOX: 20, SENT: 20, REJECTED: 5}
@@ -132,7 +133,7 @@ def set_consent(on):
         s["reports"] = bool(on)
         s["reports_decided"] = datetime.date.today().isoformat()
         if on and not _id_ok(s.get("report_id")):
-            s["report_id"] = secrets.token_hex(4)      # random: not derived from anything on the machine
+            s["report_id"] = _new_id()
         dropped = []
         if not on:
             for f in glob.glob(os.path.join(OUTBOX, "*.json")):
@@ -167,6 +168,13 @@ def _id_ok(rid):
     return isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{8}", rid) is not None
 
 
+def _new_id():
+    """The ID the hub already reports under: a machine has one, whichever program asks first. Without it a random
+    one: not derived from anything on the machine."""
+    rid = _read_json(HUB).get("id")
+    return rid if _id_ok(rid) else secrets.token_hex(4)
+
+
 def report_id():
     rid = settings().get("report_id")
     return rid if _id_ok(rid) else ""
@@ -184,7 +192,7 @@ def ensure_id(save=True):
     rid = report_id()
     if rid:
         return rid
-    _UNSAVED = _UNSAVED or secrets.token_hex(4)       # random: not derived from anything on the machine
+    _UNSAVED = _UNSAVED or _new_id()
     if not save:
         return _UNSAVED
     try:

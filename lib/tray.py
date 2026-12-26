@@ -16,10 +16,8 @@ program that runs in any other terminal, so nothing here can get in the way of a
 opens in a terminal of the desktop's and the icon is arch-update's own applet (arch-update-launcher --in-terminal).
 """
 import json
-import math
 import os
 import re
-import socket
 import subprocess
 import sys
 import time
@@ -241,16 +239,19 @@ FOREIGN = ("TERM_PROGRAM", "TERM_PROGRAM_VERSION", "KONSOLE_VERSION", "KONSOLE_D
            "PTYXIS_VERSION", "WINDOWID", "LINES", "COLUMNS", "NO_COLOR", "ARCH_UPDATE_SYNCED")
 
 
+window.SMALLEST = 84, 25                    # the UI's 24 rows, and one above them for the window's buttons
+
+
 class App:
     """bin/arch-update-ui in a terminal of its own, for the window: draw() puts its cells on the window's canvas, what
-    is typed goes to it. over() is called once it has ended."""
+    is typed goes to it. Once it has ended the window goes too (quit). say() shows a notification."""
 
     fps = 30                                # as many as the UI draws
     COMMAND = [LAUNCHER, "--inside"]
     NOTCH = 3                               # lines for one notch of the wheel, as in other terminals
 
-    def __init__(self, args, over):
-        self.args, self.over = args, over
+    def __init__(self, args, say):
+        self.args, self.say = args, say
         self.front, self.quit = True, False
         self.prog = self.reader = None      # started with the first frame: only then is the size known
         self.began = self.drew = time.time()
@@ -286,13 +287,19 @@ class App:
             broke = self.prog.child.wait(1) != 0
         except subprocess.TimeoutExpired:
             broke = False
-        if not broke or not any(r.text() for r in self.prog.screen.lines):
-            self.over()
+        self.quit = not broke or not any(r.text() for r in self.prog.screen.lines)
 
     def busy(self):
         """An update runs in this very window."""
         run = live.running()
         return bool(run) and run.get("window") == self.flag
+
+    def closing(self):
+        """Closed while an update runs in it, the window only hides: the icon shows how that goes and brings it back."""
+        if self.ended or not self.busy():
+            return False
+        self.say("Обновление продолжается", "Окно открывается щелчком по значку в трее.", "Открыть")
+        return True
 
     def close(self):
         """The end of the window: the program's terminal goes, as when any terminal's window is closed."""
@@ -363,7 +370,7 @@ class App:
             QGuiApplication.clipboard().setText(self.text())
             self.anchor = None
         elif self.ended:
-            self.over()
+            self.quit = True
         else:
             self.anchor = None
             self.prog.key(name)
@@ -432,29 +439,6 @@ def reap():
     LEFT[:] = [child for child in LEFT if child.poll() is None]
 
 
-class Window(window.Window):
-    """The common window; closed while an update runs in it, it only hides: the icon shows how that goes and brings
-    the window back."""
-
-    def fit(self):
-        """However small it is made, and on a screen of any scale, all of the app has room, with a row above it for the
-        window's buttons."""
-        super().fit()
-        (w, h), b, k = window.SMALLEST, self.brush, self.devicePixelRatioF()
-        self.setMinimumSize(*(math.ceil(n / k) + 2 * window.MARGIN + 2 for n in (w * b.w, (h + 1) * b.h)))
-
-    def closeEvent(self, e):
-        if self.desk.tray and self.app.busy():
-            e.ignore()
-            self.hide()
-            self.desk.say("Обновление продолжается", "Окно открывается щелчком по значку в трее.", "Открыть")
-        else:
-            super().closeEvent(e)
-
-
-window.Window = Window                      # the one window.Desk opens
-
-
 # ───────────────────────────── the program ─────────────────────────────
 
 NAME = "org.cactus.ArchUpdate"
@@ -493,7 +477,8 @@ class Desk(window.Desk):
         self.args = [a for a in args if a != "--tray"]
         self.demo = "--demo" in args
         super().__init__("arch-update", "Arch Update", NAME + ".Demo" * self.demo, self.fresh, "archupdate", LAUNCHER)
-        self.wanted = "--tray" in args or wanted()
+        # the icon stays without a window too; not where a second start cannot find this one
+        self.wanted = window.bus.isConnected() and ("--tray" in args or wanted())
         self.old = self.leaving = False         # a new version is installed; quit() was called
         self.face = None
         if self.demo:
@@ -501,7 +486,7 @@ class Desk(window.Desk):
 
     def fresh(self):
         reap()
-        return App(self.args, self.over)
+        return App(self.args, self.say)
 
     @property
     def tray(self):
@@ -523,12 +508,6 @@ class Desk(window.Desk):
         os.environ.pop("XDG_ACTIVATION_TOKEN", None)        # the leave to come to the front was good for once
         if self.face:
             self.face.refresh()
-
-    def over(self):
-        """The program in the window has ended, and so does the window, hidden or not."""
-        if self.window:
-            self.window.hide()
-            self.closed()
 
     def closed(self):
         super().closed()                                    # without a tray that is the end of the program
@@ -565,25 +544,6 @@ def wanted():
         return False
 
 
-def has_screen():
-    """There is a desktop to show anything on (Qt ends the program at once where there is none)."""
-    if os.environ.get("QT_QPA_PLATFORM"):
-        return True
-    way, x = os.environ.get("WAYLAND_DISPLAY"), os.environ.get("DISPLAY", "")
-    here = re.match(r"(?:unix)?:(\d+)", x)
-    doors = [os.path.join(live.RUNTIME, way)] if way else []
-    if here:
-        doors += [f"/tmp/.X11-unix/X{here[1]}", f"\0/tmp/.X11-unix/X{here[1]}"]
-    for door in doors:                          # left over from a session that is gone, a name says nothing
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            try:
-                s.connect(door)
-                return True
-            except OSError:
-                pass
-    return bool(x) and not here                 # the screen of another computer
-
-
 def self_test(qt):
     """Everything drawn once, without a screen: the icon in all its states, its menu, a program in the window."""
     now = time.time()
@@ -593,16 +553,15 @@ def self_test(qt):
             for some in (wait, dict(wait, packages=[]), dict(wait, checked=None)):
                 assert not picture(*live.look(run, some, bad)).isNull()
                 assert menu(run, some, bad, now, now + 3600)[-1][0] == "Выход"
-    done = []
-    app = App([], lambda: done.append(1))
+    app = App([], None)
     app.COMMAND = ["printf", "\\033[1;34mArch\\033[0m Update ✓\\n"]
     canvas = window.Canvas(84, 25)
-    while not done and time.time() - now < 20:
+    while not app.quit and time.time() - now < 20:
         app.draw(canvas, time.time())
         qt.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents, 50)
     app.draw(canvas, time.time())
     app.close()
-    assert done and "".join(canvas.ch[1]).rstrip() == "Arch Update ✓", canvas.ch[1]
+    assert app.quit and "".join(canvas.ch[1]).rstrip() == "Arch Update ✓", canvas.ch[1]
     assert canvas.fg[1][0] == vt.ANSI16[4] and canvas.bd[1][0] and not canvas.bd[1][5]
     assert not window.picture(canvas, 1).isNull()
     print("tray: self-test ok")
@@ -612,8 +571,8 @@ def main():
     args = sys.argv[1:]
     if "--self-test" in args:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    elif not (has_screen() and window.bus.isConnected()):       # the icon and a second start meet on the session bus
-        if "--tray" in args:
+    elif not window.screen() or "--tray" in args and not window.bus.isConnected():
+        if "--tray" in args:                    # nobody would see the icon, or could tell it anything
             sys.exit(1)
         os.execv(LAUNCHER, [LAUNCHER, "--in-terminal", *args])
     qt = QApplication(sys.argv[:1])
