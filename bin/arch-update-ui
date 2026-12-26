@@ -4347,6 +4347,7 @@ def run_install(app, view, events):
     finally:
         engine.VIEW, engine.LOG, engine.RESPONDER = saved
         app.child = None
+        responder.settled()                     # it may have ended with a question open
     child.wait()                                # it has ended (its pty at EOF, or over): only reaped, never killed
     child.close()
     view.read_events()

@@ -264,16 +264,26 @@ RUN_MODE = "auto"  # how the current run was started: "auto" or "manual"
 
 # ───────────────────────────── helpers ─────────────────────────────
 
-def notify(title, body, urgent=False):
+# Desktops keep an urgent notification on the screen until somebody closes it, over the ones that come later: this
+# shell shows one and takes it back when its stdin ends.
+ASKING = ('id=$(notify-send -p "$@") && [ -n "$id" ] || exit; read -r _; exec busctl --user call '
+          'org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications '
+          'CloseNotification u "$id"')
+
+
+def notify(title, body, urgent=False, asking=False):
+    """asking: only until the file this returns is closed, or this program ends."""
     if os.environ.get("ARCH_UPDATE_AUTO_NOTIFY", "1") == "0":
-        return
-    args = ["notify-send", "-a", "Arch-Update", "-i", "archupdate", title, body]
+        return None
+    args = ["-a", "Arch-Update", "-i", "archupdate", title, body]
     if urgent:
-        args[1:1] = ["-u", "critical"]
+        args[:0] = ["-u", "critical"]
     try:
-        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return subprocess.Popen(["sh", "-c", ASKING, "sh", *args] if asking else ["notify-send", *args],
+                                stdin=subprocess.PIPE if asking else subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=asking).stdin
     except OSError:
-        pass
+        return None
 
 
 def run(cmd, timeout=60, env=None, merge=False):
@@ -1652,6 +1662,7 @@ class Responder:
                          "error": False}
         self._dm = self._own = None
         self.tail = ""            # recent colour-stripped output
+        self.asked = None         # the notification of the question handed over (notify, asking)
         self.mode = "manual" if manual else "auto"   # auto | handover | manual
         self.handover_line = None
         self.user_typed = False   # user pressed keys since the last handover
@@ -1677,6 +1688,21 @@ class Responder:
         # (detach): arch-update's "press enter" prompts read one key, and ^U would be that key
         self.stale_input = False
         self.heard = False        # the program has said something: in manual mode keys reach it from then on
+
+    @property
+    def mode(self):
+        return self._mode
+
+    @mode.setter
+    def mode(self, mode):
+        self._mode = mode
+        self.settled()
+
+    def settled(self):
+        """The question is answered, or gone: so is its notification."""
+        if self.asked:
+            self.asked.close()
+            self.asked = None
 
     def feed(self, data):
         self.heard = True
@@ -1905,7 +1931,7 @@ class Responder:
         LOG.event("ТЕБЕ", f"{why}: «{self.handover_line}»")
         live.LIVE.tell(state="question")
         VIEW.handover(why, self.handover_line)
-        notify("Arch-Update ждёт твоего ответа", f"{why}\n{self.handover_line}", urgent=True)
+        self.asked = notify("Arch-Update ждёт твоего ответа", f"{why}\n{self.handover_line}", urgent=True, asking=True)
 
     def user_input(self, data):
         if b"\x1d" in data:  # Ctrl+]
@@ -3269,6 +3295,7 @@ def run_update(view, manual=False, stop_on_news=True, cmd=None, summary=True, di
                     break
                 except Exception:
                     LOG.event("ОШИБКА", traceback.format_exc())
+    responder.settled()                 # it may have ended with a question open (Ctrl+C at the password)
     child.wait()    # pty is at EOF: only reap
     child.close()   # child already exited -> no signals sent
     RUNNING = False

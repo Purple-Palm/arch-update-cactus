@@ -21,6 +21,7 @@ import tempfile
 import time
 import types
 import unittest
+import warnings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 os.environ["HOME"] = tempfile.mkdtemp(prefix="arch-update-test-home-")   # logs go here, before the import
@@ -2609,6 +2610,67 @@ class HalfAnswer(Patching):
         r.detach()                              # the window closed on it
         r.answer("press enter to continue", engine.ENTER, None)
         self.assertEqual(sent, [b"y", engine.ENTER])
+
+
+class Asking(Stubs):
+    """The notification about a question is urgent: desktops keep such a one on the screen, over those that come
+    later, until somebody closes it. So it goes with the question, however that ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(warnings.catch_warnings())
+        warnings.simplefilter("ignore", ResourceWarning)        # notify() does not wait for what it starts
+        self.env(ARCH_UPDATE_AUTO_NOTIFY="1")
+        self.stub("notify-send", """#!/bin/sh
+echo "shown: $*" | head -n 1 >>"$T/desktop"
+[ "$1" != -p ] || echo 7
+""")
+        self.stub("busctl", '#!/bin/sh\necho "$*" >>"$T/desktop"\n')
+
+    def desktop(self, lines):
+        """What the desktop was told so far; waits for that many lines."""
+        end, told = time.time() + 10, []
+        while len(told) < lines and time.time() < end:
+            time.sleep(0.02)
+            if os.path.exists(os.path.join(self.tmp, "desktop")):
+                with open(os.path.join(self.tmp, "desktop"), encoding="utf-8") as f:
+                    told = f.read().splitlines()
+        self.assertEqual(len(told), lines, told)
+        return told
+
+    def test_it_goes_when_the_question_ends(self):
+        self.patch(engine, "VIEW", types.SimpleNamespace(handover=lambda *a: None, handover_done=lambda: None,
+                                                         message=lambda *a: None))
+        self.patch(engine, "LOG", types.SimpleNamespace(event=lambda *a: None))
+        for name, end in (("answered", lambda r: r.user_input(b"\r")),
+                          ("taken over by hand", lambda r: r.user_input(b"\x1d")),
+                          ("the program went on by itself", lambda r: r.feed(b"\r\nnext\r\n")),
+                          ("the window closed", lambda r: r.detach())):
+            with self.subTest(name):
+                r = engine.Responder(types.SimpleNamespace(send=lambda data: None, pid=0), stop_on_news=False,
+                                     manual=False)
+                r.tail = "Remove b? [y/N] "
+                r.hand_over("конфликт пакетов")
+                self.assertIn("ждёт твоего ответа", self.desktop(1)[0])
+                time.sleep(0.2)
+                self.desktop(1)                                 # still there
+                end(r)
+                self.assertTrue(self.desktop(2)[1].endswith(" CloseNotification u 7"))
+                os.remove(os.path.join(self.tmp, "desktop"))
+
+    def test_it_goes_when_the_program_ends_on_the_question(self):
+        self.stub("fake-update", """#!/bin/sh
+(until [ -e "$T/desktop" ]; do sleep 0.05; done; kill $$) &
+printf ':: a-1-1 and b-1-1 are in conflict. Remove b? [y/N] '
+read -r answer
+""")
+        self.run_update(summary=False)
+        self.assertTrue(self.desktop(2)[1].endswith(" CloseNotification u 7"))
+
+    def test_other_notifications_stay(self):
+        engine.notify("Обновление завершено", "всё хорошо")
+        time.sleep(0.2)
+        self.assertEqual(self.desktop(1), ["shown: -a Arch-Update -i archupdate Обновление завершено всё хорошо"])
 
 
 class ProgramOver(Patching):
