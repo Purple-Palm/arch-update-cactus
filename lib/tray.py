@@ -6,9 +6,9 @@
     tray.py --demo        a window with the demo and no icon
     tray.py --self-test   draws the icon and the window without a screen (install.sh --check)
 
-The icon is a box of packages: a number inside is how many updates wait, a level is how much of a running update is
-done, a check mark is a system up to date. A click brings the window and hides it again. Closing the window while an
-update runs only hides it.
+The icon is the logo of Arch in pixels. In its arch stands how many updates wait, or a check mark when the system is up
+to date; while an update runs, the logo fills from below as far as it is. A click brings the window and hides it again.
+Closing the window while an update runs only hides it.
 
 The window and the canvas (lib/window.py, lib/draw.py) are the ones all programs of Purple Palm share, copied from
 Purple-Palm-Dev-Hub unchanged. What it shows is bin/arch-update-ui in a terminal of its own (lib/vt.py): the very
@@ -33,6 +33,7 @@ try:
     from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
     import window
+    from draw import lerp
 except ImportError:
     if __name__ != "__main__" or "--self-test" in sys.argv:
         raise
@@ -47,63 +48,78 @@ import vt  # noqa: E402
 GREY = (124, 135, 166)
 COLOURS = {"fresh": (61, 220, 132), "updates": (61, 139, 255), "running": (0, 210, 255), "question": (255, 159, 67),
            "trouble": (255, 92, 122), "unknown": GREY}
-# On a grid of 22 by 22, as the icons of the other programs: sharp where a real font turns to mush.
+BLUE, VIOLET, PINK = (23, 147, 209), (139, 92, 255), (255, 92, 168)      # the logo's own, from its left foot to its top
+# On a grid of 22 by 22, as the icons of the other programs: sharp where a real font turns to mush. The logo, from the
+# second row on: half of its width, half of the width of its arch.
+LOGO = list(zip((i // 2 + 1 for i in range(20)), [0] * 11 + [1, 2, 3, 3, 3, 3, 5, 7, 9]))
 DIGITS = {
-    "0": ".###.##.####.####.####.####.####.##.###.", "1": "..##..###...##...##...##...##...##..####",
-    "2": ".###.##.##...##..##..##..##...##...#####", "3": "####....##...##.###....##...##...######.",
-    "4": "##.####.####.####.#######...##...##...##", "5": "#######...##...####....##...##...######.",
-    "6": ".###.##...##...####.##.####.####.##.###.", "7": "#####...##...##..##...##..##...##...##..",
-    "8": ".###.##.####.##.###.##.####.####.##.###.", "9": ".###.##.####.####.##.####...##...##.###."}
+    "0": ".####.##..####..####..####..####..####..##.####.", "1": "..##...###....##....##....##....##....##..######",
+    "2": ".####.##..##....##...##...##...##...##....######", "3": ".####.##..##....##..###.....##....####..##.####.",
+    "4": "...##...###..####.##.##.##.##.######...##....##.", "5": "########....##....#####.....##....####..##.####.",
+    "6": ".####.##..####....#####.##..####..####..##.####.", "7": "######....##...##....##...##....##....##....##..",
+    "8": ".####.##..####..##.####.##..####..####..##.####.", "9": ".####.##..####..##.#####....##....####..##.####."}
 SLIM = {
     "0": "####.##.##.##.##.####", "1": ".#.##..#..#..#..#.###", "2": "###..#..#####..#..###",
     "3": "###..#..####..#..####", "4": "#.##.##.####..#..#..#", "5": "####..#..###..#..####",
     "6": "####..#..####.##.####", "7": "###..#..#..#..#..#..#", "8": "####.##.#####.##.####",
     "9": "####.##.####..#..####"}
-SIGNS = {"fresh": (10, "........##" ".......###" "##....###." "###..###.." ".######..." "..####...." "...##....."),
+SMALL = {
+    "0": "####.##.##.####", "1": ".#.##..#..#.###", "2": "###..#####..###", "3": "###..####..####",
+    "4": "#.##.####..#..#", "5": "####..###..####", "6": "####..####.####", "7": "###..#..#..#..#",
+    "8": "####.#####.####", "9": "####.####..####"}
+SIGNS = {"fresh": (8, "......##" ".....###" "##..###." "#######." ".#####.." "..###..."),
          "question": (6, ".####." "##..##" "....##" "...##." "..##.." "......" "..##.." "..##.."),
          "trouble": (2, "##" "##" "##" "##" "##" ".." "##" "##"),
-         "running": (10, "....##...." "...####..." "..######.." ".###..###." "###....###" "##......##")}
+         "running": (6, "..##.." ".####." "######" "..##.." "..##.." "..##.."), "unknown": (0, "")}
 
 
-def art(what, n):
-    """The drawing inside the box: (cells across, cells down, "#" for each that is filled)."""
+def art(what, n=None):
+    """What stands in the arch: (cells across, always an even number, cells down, "#" for each that is filled)."""
     if what == "updates":
         text = str(min(n, 999))
-        font, w, h = (DIGITS, 5, 8) if len(text) < 3 else (SLIM, 3, 7)
-        rows = [".".join(font[c][y * w:y * w + w] for c in text) for y in range(h)]
+        font, w, h, gap = ((DIGITS, 6, 8, ""), (SLIM, 3, 7, ".."), (SMALL, 3, 5, "."))[len(text) - 1]
+        rows = [gap.join(font[c][y * w:y * w + w] for c in text) + "." * (len(text) == 3) for y in range(h)]
         return len(rows[0]), h, "".join(rows)
-    w, cells = SIGNS[what]
-    return w, len(cells) // w, cells
+    w, cells = SIGNS[what] if n is None else (0, "")
+    return w, len(cells) // w if w else 0, cells
 
 
-def picture(what, n=None, sizes=(22, 32, 44, 64)):
-    """A box of packages in the colour of the state, and in it what live.look() found."""
+def points(what, n=None):
+    """The icon on its grid: {(x, y): True for the logo, False for what stands in its arch}."""
+    w, h, cells = art(what, n)
+    out = {(11 - w // 2 + i % w, 21 - h + i // w): False for i, cell in enumerate(cells) if cell == "#"}
+    for y, (half, arch) in enumerate(LOGO, 1):
+        if h:                                       # the arch as wide and as high as the sign, with air around it
+            arch = max(arch, w // 2 + 1) if y > 19 - h else w // 2 * (y == 19 - h)
+        out |= {(x, y): True for i in range(arch, half) for x in (10 - i, 11 + i)}
+    return out
+
+
+def colour(x, y):
+    """The logo's colour in a cell."""
+    t = (x + 1.15 * (21 - y) - 1) / 17
+    return lerp(BLUE, VIOLET, t) if t < 1 else lerp(VIOLET, PINK, t - 1)
+
+
+def picture(what, n=None, sizes=(22, 24, 32, 44, 48, 66)):
+    """The logo with what live.look() found."""
     icon = QIcon()
-    colour = QColor(*COLOURS[what])
-    faint = QColor(colour)
-    faint.setAlpha(70)
+    level = 21 - 20 * n if what == "running" and n is not None else 0      # the row it is filled up to
+    cells = []
+    for (x, y), logo in points(what, n).items():
+        c = QColor(*colour(x, y) if logo and what != "unknown" else COLOURS[what])
+        if y + 0.5 < level:
+            c.setAlpha(95)
+        cells.append((QRectF(x, y, 1, 1), c))
     for z in sizes:
         pixels = QPixmap(z, z)
         pixels.fill(Qt.GlobalColor.transparent)
         q = QPainter(pixels)
-        q.scale(z / 22, z / 22)
-
-        def fill(x, y, w, h, c=colour):
-            q.fillRect(QRectF(x, y, w, h), c)
-
-        fill(1, 2, 20, 4)                           # the lid
-        fill(2, 6, 2, 13)
-        fill(18, 6, 2, 13)
-        fill(2, 19, 18, 2)
-        if what == "running" and n is not None:     # filled as far as the update is
-            fill(5, 7, 12, 11, faint)
-            fill(5, 18 - 11 * n, 12, 11 * n)
-        elif what != "unknown":
-            w, h, cells = art(what, n)
-            x, y = 11 - (w + 1) // 2, 12 - h // 2 + (h % 2 == 0)
-            for i, cell in enumerate(cells):
-                if cell == "#":
-                    fill(x + i % w, y + i // w, 1, 1)
+        k = z // 22 if z % 22 < 5 else z / 22       # 24 and 48: a margin rather than uneven pixels
+        q.translate(z / 2 - 11 * k, z / 2 - 11 * k)
+        q.scale(k, k)
+        for cell in cells:
+            q.fillRect(*cell)
         q.end()
         icon.addPixmap(pixels)
     return icon

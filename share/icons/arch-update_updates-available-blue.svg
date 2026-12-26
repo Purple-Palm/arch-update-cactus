@@ -1,3 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="22" height="22" shape-rendering="crispEdges">
- <path fill="#3d8bff" fill-rule="evenodd" d="M1 2h20v4h-1v15H2V6H1zM4 6v13h14V6zM10 10h2v1h-2zM9 11h4v1h-4zM8 12h6v1h-6zM7 13h3v1h-3zM12 13h3v1h-3zM6 14h3v1h-3zM13 14h3v1h-3zM6 15h2v1h-2zM14 15h2v1h-2z"/>
+ <linearGradient id="a" gradientUnits="userSpaceOnUse" x1="1.5" y1="21.5" x2="16.14" y2="4.66"><stop offset="0" stop-color="#1793d1"/><stop offset=".5" stop-color="#8b5cff"/><stop offset="1" stop-color="#ff5ca8"/></linearGradient>
+ <path fill="url(#a)" d="M10 1h2v2h1v2h1v2h1v2h1v2h1v2h1v2h1v2h1v2h1v2h-1v-1h-2v-1h-2v-1h-1v-4h-1v-1h-6v1h-1v4h-1v1h-2v1h-2v1h-1v-2h1v-2h1v-2h1v-2h1v-2h1v-2h1v-2h1v-2h1v-2h1z"/>
+ <path fill="#3d8bff" d="M10 15h2v1h1v1h1v1h-2v3h-2v-3h-2v-1h1v-1h1z"/>
 </svg>

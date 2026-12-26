@@ -16,6 +16,7 @@ Needs python-pexpect and python-pyte.
 """
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -464,24 +465,60 @@ class Look(unittest.TestCase):
     def test_every_state_has_a_picture_of_its_own(self):
         states = [("fresh", None), ("question", None), ("trouble", None), ("unknown", None), ("running", None),
                   ("running", 0.0), ("running", 0.5), ("running", 1.0)] + [("updates", n) for n in (1, 7, 10, 42, 128, 999)]
-        for size in (22, 32, 44):
+        for size in (22, 24, 32, 44, 48, 66):
             seen = [self.pixels(*s, size=size) for s in states]
             self.assertTrue(all((p.width(), p.height()) == (size, size) for p in seen))
             for i, a in enumerate(seen):
                 self.assertFalse(any(a == b for b in seen[i + 1:]), (states[i], size))
         self.assertEqual(self.pixels("updates", 999), self.pixels("updates", 5000))      # no room for a fourth digit
 
-    def test_the_drawings_are_whole_and_fit_the_box(self):
-        for what, n in [(k, None) for k in tray.SIGNS] + [("updates", n) for n in range(0, 1000, 37)]:
+    def test_the_sign_stands_in_the_arch(self):
+        for what, n in [(k, None) for k in tray.SIGNS] + [("updates", n) for n in range(1000)]:
             w, h, cells = tray.art(what, n)
-            self.assertEqual(len(cells), w * h, (what, n))
-            self.assertLessEqual((w, h), (12, 12), (what, n))
+            self.assertEqual((len(cells), w % 2), (w * h, 0), (what, n))
+            grid = tray.points(what, n)
+            logo, sign = ({cell for cell, own in grid.items() if own is which} for which in (True, False))
+            self.assertEqual(len(sign), cells.count("#"), (what, n))
+            self.assertTrue(all(1 <= v <= 20 for cell in grid for v in cell), (what, n))
+            self.assertEqual(logo, {(21 - x, y) for x, y in logo}, (what, n))
+            # its feet and its top are always there, and nothing touches the sign
+            self.assertLessEqual({(1, 20), (20, 20), (10, 1), (11, 1), (10, 10), (11, 10)}, logo, (what, n))
+            for x, y in sign:
+                self.assertFalse(logo & {(x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}, (what, n))
 
     def test_the_level_rises_with_the_update(self):
-        full = [sum(self.pixels("running", n).pixelColor(11, y).alpha() == 255 for y in range(7, 18))
-                for n in (0, 0.25, 0.5, 1)]
+        def filled(n):
+            p = self.pixels("running", n)
+            return sum(p.pixelColor(x, y).alpha() == 255 for x in range(22) for y in range(22))
+        full = [filled(n) for n in (0, 0.25, 0.5, 0.75, 1)]
         self.assertEqual(full, sorted(set(full)))
-        self.assertEqual((full[0], full[-1]), (0, 11))
+        self.assertEqual((full[0], full[-1]), (0, len(tray.points("unknown"))))
+
+    def test_the_pictures_in_files_are_the_same_drawing(self):
+        # the app's icon, and the two of arch-update's own applet
+        def cells(path):
+            """The cells an outline of level and upright steps goes round."""
+            out = set()
+            for loop in path.split("z")[:-1]:
+                x, y = top = tuple(map(int, re.match(r"M(\d+) (\d+)", loop).groups()))
+                for way, by in re.findall(r"([hv])(-?\d+)", loop) + [("v", None)]:
+                    if way == "h":
+                        x += int(by)
+                        continue
+                    to = top[1] if by is None else y + int(by)
+                    for row in range(min(y, to), max(y, to)):
+                        out ^= {(i, row) for i in range(x, 22)}
+                    y = to
+                self.assertEqual((x, y), top)
+            return out
+
+        for name, what in (("archupdate", "unknown"), ("arch-update-blue", "fresh"),
+                           ("arch-update_updates-available-blue", "running")):
+            with open(os.path.join(ROOT, "share", "icons", name + ".svg"), encoding="utf-8") as f:
+                logo, *sign = re.findall(r' d="([^"]+)"', f.read())
+            grid = tray.points(what)
+            self.assertEqual(cells(logo), {c for c, own in grid.items() if own}, name)
+            self.assertEqual(cells("".join(sign)), {c for c, own in grid.items() if not own}, name)
 
     WAIT = {"packages": [f"p{i} 1-1 -> 1-2" for i in range(45)], "aur": ["yay 1 -> 2"], "flatpak": [], "checked": 1000}
 
